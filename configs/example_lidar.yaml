@@ -1,0 +1,29 @@
+# PLACEHOLDER values. Replace with datasheet numbers once a part is chosen.
+name: example_lidar
+type: scanning          # "scanning" (azimuth x elevation grid) or "depth_camera" (pinhole)
+
+range:
+  min_m: 0.1
+  max_m: 10.0
+
+# type: scanning
+scanning:
+  azimuth_fov_deg: 360.0
+  azimuth_res_deg: 0.5
+  elevation_min_deg: -15.0
+  elevation_max_deg: 15.0
+  elevation_res_deg: 1.0
+
+# type: depth_camera
+depth_camera:
+  width_px: 640
+  height_px: 480
+  hfov_deg: 87.0
+  vfov_deg: 58.0
+
+noise:
+  range_sigma_m: 0.01          # constant component
+  range_sigma_per_m: 0.001     # extra sigma per meter of range
+  dropout_prob: 0.02           # random missed returns
+  max_incidence_deg: 80.0      # drop returns at grazing angles
+  seed: 0

@@ -1,0 +1,7 @@
+numpy
+open3d
+trimesh
+pyyaml
+fastapi
+uvicorn[standard]
+python-multipart
