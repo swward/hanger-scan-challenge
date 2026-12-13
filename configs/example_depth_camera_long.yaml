@@ -1,0 +1,24 @@
+# PLACEHOLDER values. Replace with datasheet numbers once a part is chosen.
+name: example_depth_camera_long
+type: depth_camera
+range:
+  min_m: 0.3
+  max_m: 12.0
+scanning:
+  azimuth_fov_deg: 360.0
+  azimuth_res_deg: 0.5
+  elevation_min_deg: -15.0
+  elevation_max_deg: 15.0
+  elevation_res_deg: 1.0
+depth_camera:
+  width_px: 640
+  height_px: 480
+  hfov_deg: 87.0
+  vfov_deg: 58.0
+noise:
+  range_sigma_m: 0.002
+  range_sigma_per_m: 0.002
+  dropout_prob: 0.03
+  max_incidence_deg: 75.0
+  seed: 0
+datasheet: null

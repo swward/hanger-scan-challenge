@@ -1,0 +1,61 @@
+# PLACEHOLDER SYSTEM. Every platform/sensor value below is illustrative, not a real
+# product. For the submission, each entry must be a commercially available product with
+# its real specs and a datasheet link (rules 1-3).
+name: example_system
+
+autonomy:
+  voxel_m: 0.5              # occupancy grid resolution
+  safety_margin_m: 1.2      # clearance kept from known obstacles (covers localization error)
+  tau_object_m: 0.5         # points farther than this from the hangar STL are "object"
+  search_z_max: 20.0        # search volume ceiling
+  roi_pad_m: 5.0            # inspection region padding around detected object
+  min_obj_voxels: 20
+  min_loc_points: 800
+  min_loc_fitness: 0.3
+  stitch_refine: true
+  max_map_rays: 30000
+  frontier_clear_m: 0.75
+  max_frontier_eval: 800
+  n_samples: 600
+  n_eval: 30
+  min_gain_voxels: 3
+  max_views: 150
+  time_limit_s: 28800       # 8 h mission clock, including charging
+
+platforms:
+  - id: crane_pod
+    kind: crane
+    placeholder: true
+    datasheet: null
+    home: {x: -37.0, y: -33.0, z: 14.0, yaw_deg: 0}
+    workspace: {x: [-37.5, 37.5], y: [-33.5, 33.5], z: [2.0, 15.0]}
+    limits: {v_xy: 1.0, a_xy: 0.3, v_z: 0.4, a_z: 0.2, yaw_rate_dps: 20, tilt_rate_dps: 20}
+    tilt_limits_deg: [-80, 80]
+    body: {radius_m: 0.6}
+    cable: {anchor_z: 16.5, radius_m: 0.05}
+    odometry: {pos_sigma_frac: 0.01, yaw_sigma_deg_per_m: 0.05, yaw_sigma_frac: 0.01, tilt_sigma_deg: 0.05}
+    battery: null                   # mains-powered pod
+    sensors:
+      - sensor: example_lidar_long
+        mount: {xyz: [0, 0, -0.4]}
+        power_w: 15
+        scan_time_s: 2.0
+        sphere_r: 0.25
+
+  - id: rover
+    kind: rover
+    placeholder: true
+    datasheet: null
+    home: {x: 37.0, y: -33.0, z: 0.6, yaw_deg: 90}
+    workspace: {x: [-37.5, 37.5], y: [-33.5, 33.5], z: [0.6, 0.6]}
+    limits: {v_xy: 1.2, a_xy: 0.5, yaw_rate_dps: 45, tilt_rate_dps: 30}
+    tilt_limits_deg: [-30, 60]
+    body: {radius_m: 0.5, extra: [{xyz: [0, 0, 1.0], r: 0.4}]}
+    odometry: {pos_sigma_frac: 0.02, yaw_sigma_deg_per_m: 0.1, yaw_sigma_frac: 0.02, tilt_sigma_deg: 0.05}
+    battery: {capacity_wh: 1500, charge_time_h: 2.0, idle_w: 40, motion_w: 250, reserve_frac: 0.2}
+    sensors:
+      - sensor: example_depth_camera_long
+        mount: {xyz: [0.3, 0, 1.8]}
+        power_w: 8
+        scan_time_s: 1.0
+        sphere_r: 0.2

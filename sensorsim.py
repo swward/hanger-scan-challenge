@@ -143,6 +143,35 @@ def scan(scene: o3d.t.geometry.RaycastingScene, cfg: SensorConfig,
     return origin + d * t[:, None]
 
 
+
+def scan_local(scene, cfg: SensorConfig, dirs_sensor: np.ndarray, T: np.ndarray,
+               rng: np.random.Generator):
+    """What a real sensor reports: hit points in the *sensor frame*, plus the unit
+    directions (sensor frame) of rays that returned nothing within max range.
+
+    The caller never sees world-frame truth; it must use its own pose estimate to
+    place these points in the world.
+    """
+    R, origin = T[:3, :3], T[:3, 3]
+    dirs_world = dirs_sensor @ R.T
+    rays = np.concatenate([np.broadcast_to(origin, dirs_world.shape), dirs_world], axis=1)
+    ans = scene.cast_rays(o3d.core.Tensor(rays.astype(np.float32)))
+    t_hit = ans["t_hit"].numpy()
+    normals = ans["primitive_normals"].numpy()
+
+    no_return = ~np.isfinite(t_hit) | (t_hit > cfg.max_m)
+    valid = ~no_return & (t_hit >= cfg.min_m)
+    n_cfg = cfg.noise
+    cos_inc = np.abs(np.sum(normals * dirs_world, axis=1))
+    valid &= cos_inc >= np.cos(np.deg2rad(n_cfg.get("max_incidence_deg", 90.0)))
+    valid &= rng.random(len(t_hit)) >= n_cfg.get("dropout_prob", 0.0)
+
+    t = t_hit[valid]
+    sigma = n_cfg.get("range_sigma_m", 0.0) + n_cfg.get("range_sigma_per_m", 0.0) * t
+    t = t + rng.normal(0.0, 1.0, size=t.shape) * sigma
+    return dirs_sensor[valid] * t[:, None], dirs_sensor[no_return]
+
+
 def simulate(mesh: trimesh.Trimesh, cfg: SensorConfig, poses: list[np.ndarray]) -> np.ndarray:
     scene = o3d.t.geometry.RaycastingScene()
     scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(
