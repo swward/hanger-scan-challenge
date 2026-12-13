@@ -5,21 +5,32 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 const $ = (id) => document.getElementById(id);
 const DEV = document.body.dataset.dev === "1";
 
+// Viewer colours (light theme). Retune here.
+const THEME = {
+  background: 0xefe8de,
+  hangarFill: 0xa79684, hangarFillOpacity: 0.10, hangarEdges: 0xb4a38f,
+  ptsLow: 0x3f7ca8, ptsHigh: 0xd98c3f,                       // point cloud height gradient
+  paths: [0xd9822b, 0x3f9d6b, 0x8e63c9, 0xd9577a, 0x4f7fd6], // one per platform
+  collision: 0xd64545,
+  overlay: 0x5aa77c,                                          // ground-truth object overlay
+  ambient: 0.85, sun: 0.55,
+};
+
 // ---------------- viewer ----------------
 const view = $("view");
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(devicePixelRatio);
 view.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x14161a);
+scene.background = new THREE.Color(THEME.background);
 const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
 camera.up.set(0, 0, 1);
 camera.position.set(75, -75, 50);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 0, 10);
 controls.enableDamping = true;
-scene.add(new THREE.AmbientLight(0xffffff, 0.7));
-const dl = new THREE.DirectionalLight(0xffffff, 0.6);
+scene.add(new THREE.AmbientLight(0xffffff, THEME.ambient));
+const dl = new THREE.DirectionalLight(0xffffff, THEME.sun);
 dl.position.set(30, -40, 80);
 scene.add(dl);
 
@@ -60,15 +71,15 @@ async function loadHangar() {
   const g = meshGeometry(await res.json());
   const grp = new THREE.Group();
   grp.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({
-    color: 0x55606e, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false })));
+    color: THEME.hangarFill, transparent: true, opacity: THEME.hangarFillOpacity, side: THREE.DoubleSide, depthWrite: false })));
   grp.add(new THREE.LineSegments(new THREE.EdgesGeometry(g, 25),
-    new THREE.LineBasicMaterial({ color: 0x46505e, transparent: true, opacity: 0.6 })));
+    new THREE.LineBasicMaterial({ color: THEME.hangarEdges, transparent: true, opacity: 0.8 })));
   layers.hangar = grp;
   scene.add(grp);
   applyVisibility();
 }
 
-const PLATFORM_COLORS = [0xffb347, 0x6bdc8b, 0xc792ea, 0xff8fa3, 0x82aaff];
+const PLATFORM_COLORS = THEME.paths;
 
 function showResult(res) {
   for (const k of ["pts", "paths", "col", "obj"]) { dispose(layers[k]); layers[k] = null; }
@@ -77,7 +88,7 @@ function showResult(res) {
   let zmin = Infinity, zmax = -Infinity;
   for (let i = 2; i < pos.length; i += 3) { zmin = Math.min(zmin, pos[i]); zmax = Math.max(zmax, pos[i]); }
   const col = new Float32Array(pos.length);
-  const c0 = new THREE.Color(0x3a7bff), c1 = new THREE.Color(0xffe066), c = new THREE.Color();
+  const c0 = new THREE.Color(THEME.ptsLow), c1 = new THREE.Color(THEME.ptsHigh), c = new THREE.Color();
   for (let i = 0; i < pos.length; i += 3) {
     c.copy(c0).lerp(c1, (pos[i + 2] - zmin) / Math.max(zmax - zmin, 1e-6));
     col.set([c.r, c.g, c.b], i);
@@ -101,7 +112,7 @@ function showResult(res) {
   const colGrp = new THREE.Group();
   for (const k of res.collisions) {
     const s = new THREE.Mesh(new THREE.SphereGeometry(0.9, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xff4d4d, transparent: true, opacity: 0.85 }));
+      new THREE.MeshBasicMaterial({ color: THEME.collision, transparent: true, opacity: 0.85 }));
     s.position.set(...k.point);
     colGrp.add(s);
   }
@@ -109,7 +120,7 @@ function showResult(res) {
   scene.add(colGrp);
 
   layers.obj = new THREE.Mesh(meshGeometry(res.object_overlay), new THREE.MeshStandardMaterial({
-    color: 0x6bdc8b, transparent: true, opacity: 0.25, side: THREE.DoubleSide }));
+    color: THEME.overlay, transparent: true, opacity: 0.28, side: THREE.DoubleSide }));
   scene.add(layers.obj);
   applyVisibility();
 }
