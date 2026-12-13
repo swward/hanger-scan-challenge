@@ -205,6 +205,8 @@ def basic_metrics(mesh: trimesh.Trimesh, pts: np.ndarray, coverage_tol_m: float 
         "mean_point_to_surface_m": float(d_pts.mean()),
         "rmse_point_to_surface_m": float(np.sqrt((d_pts ** 2).mean())),
         "coverage_fraction": float((d_surf <= coverage_tol_m).mean()),
+        "coverage_tol_m": float(coverage_tol_m),
+        "coverage_at_m": {f"{t:g}": float((d_surf <= t).mean()) for t in (0.05, 0.1, 0.2)},
         "surface_area_m2": float(mesh.area),
         "density_pts_per_m2": float(len(pts) / mesh.area),
     }

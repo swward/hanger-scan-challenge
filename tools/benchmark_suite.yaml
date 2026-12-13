@@ -1,0 +1,17 @@
+# Objects used to compare strategies. The challenge will use a variety of models, so no tuning
+# should be judged on a single object. Sizes here are the real-world scale we assume for each
+# model; "fit_length_m" rescales the STL's longest side to that (harness only, never the system).
+# Edit freely; add your own entries.
+reference:                       # scoreboard means from the 8 submissions judged so far
+  time_min: 48.1
+  coverage_100mm: 0.738
+  rmse_mm: 8.2
+  cost_usd: 574813
+objects:
+  - {name: b787_10,     file: b787_10.stl,              units: m}
+  - {name: aircraft,    file: aircraft_standin.stl,     units: m}
+  - {name: firetruck,   file: "PiP+firetruck.stl",      fit_length_m: 10,  note: "~10 m fire engine"}
+  - {name: tugboat,     file: tugboat.stl,              fit_length_m: 25,  note: "~25 m harbour tug on cradle"}
+  - {name: peterbilt,   file: Peterbilt_Scale_1-4.stl,  fit_length_m: 7,   note: "1:4 model scaled to full-size cab"}
+  - {name: locomotive,  file: "Pennsylvania P5 H0 train.stl", fit_length_m: 18, note: "HO model scaled to full-size loco"}
+  - {name: horse,       file: horse.stl,                fit_length_m: 6,   note: "large statue; thin legs, hard case"}

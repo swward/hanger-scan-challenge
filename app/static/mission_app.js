@@ -184,7 +184,7 @@ function showSummary(res, activeSettings) {
     ["Mission time", fmtTime(s.mission_time_s)],
     ["Output filter", s.settings_used.final_filter],
     ["Points (total)", res.n_points_total.toLocaleString()],
-    ["Surface coverage", pct(m.coverage_fraction)],
+    ["Surface coverage (100 mm)", pct(m.coverage_fraction)],
     ["Point-to-surface RMSE", m.rmse_point_to_surface_m != null ? (m.rmse_point_to_surface_m * 1000).toFixed(0) + " mm" : "-"],
     ["Clutter (>0.3 m off surface)", pct(m[CLUTTER])],
     ["Scans localized", `${res.scans.localized} / ${res.scans.total}`],

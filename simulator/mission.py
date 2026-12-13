@@ -198,7 +198,7 @@ def run(hangar_path, object_path, system_path, out_dir, object_units="m",
     def quality(P):
         if len(P) == 0:
             return dict(n_points=0)
-        q = ss.basic_metrics(obj_world, P, coverage_tol_m=0.2)
+        q = ss.basic_metrics(obj_world, P, coverage_tol_m=0.1)   # 100 mm, matching the challenge scoreboard
         q["clutter_fraction_gt_0.3m"] = float((distance(gt_scene, P) > 0.3).mean())
         return q
 
