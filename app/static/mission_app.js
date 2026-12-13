@@ -334,6 +334,7 @@ $("run").addEventListener("click", async () => {
   fd.append("file", f);
   fd.append("units", $("units").value);
   if (DEV) fd.append("settings", JSON.stringify(readSettings()));
+  if (DEV && $("fitLen")?.value) fd.append("fit_length_m", $("fitLen").value);
 
   $("run").disabled = true;
   $("results").style.display = "none";

@@ -72,14 +72,40 @@ def build_replay(models, world) -> dict:
                          for c in world.charge_events])
 
 
-def place_object(mesh, units="m", xy=(0.0, 0.0), yaw_deg=0.0):
+def place_object(mesh, units="m", xy=(0.0, 0.0), yaw_deg=0.0, fit_length_m=None):
     """Test-harness placement of the object on the hangar floor."""
     m = mesh.copy()
     m.apply_scale(ss.UNIT_TO_M[units])
+    if fit_length_m:                                   # dev convenience: rescale so the longest side is this long
+        m.apply_scale(float(fit_length_m) / float(max(m.extents)))
     m.apply_transform(trimesh.transformations.rotation_matrix(np.deg2rad(yaw_deg), [0, 0, 1]))
     c = m.bounding_box.centroid
     m.apply_translation((xy[0] - c[0], xy[1] - c[1], -m.bounds[0][2]))
     return m
+
+
+class ObjectError(ValueError):
+    """The uploaded object cannot be used as given (usually a units mix-up)."""
+
+
+def check_object_size(raw_mesh, placed, hangar, units):
+    """Reject objects that cannot fit in the hangar and warn about implausibly small ones.
+    Both are almost always a units mistake, so say which unit would make it fit."""
+    raw = float(max(raw_mesh.extents))
+    clear = hangar.extents - 2.0                              # allow for wall thickness
+    ext = placed.extents
+    warn = []
+    fits = lambda u: 0.1 <= raw * ss.UNIT_TO_M[u] <= 0.95 * float(min(clear[0], clear[1]))
+    hint = [u for u in ss.UNIT_TO_M if fits(u)]
+    hint_txt = (f" Did you mean units = {" or ".join(hint)}?" if hint else "")
+    if ext[0] > clear[0] or ext[1] > clear[1] or ext[2] > clear[2]:
+        raise ObjectError(
+            f"Object is {ext[0]:.1f} x {ext[1]:.1f} x {ext[2]:.1f} m with units '{units}', which does not "
+            f"fit in the hangar ({clear[0]:.0f} x {clear[1]:.0f} x {clear[2]:.0f} m clear).{hint_txt}")
+    if float(max(ext)) < 1.0:
+        warn.append(f"Object is only {float(max(ext)):.2f} m long with units '{units}'; the sensors may not "
+                    f"resolve it, and this is usually a units mistake.{hint_txt}")
+    return warn
 
 
 def _j(o):
@@ -96,7 +122,7 @@ def _j(o):
 
 def run(hangar_path, object_path, system_path, out_dir, object_units="m",
         object_xy=(0.0, 0.0), object_yaw_deg=0.0, seed=0, max_views=None, verbose=True,
-        progress=None, overrides=None, settings=None, compare_filters=False):
+        progress=None, overrides=None, settings=None, compare_filters=False, fit_length_m=None):
     """progress: optional callback receiving small status dicts (used by the web app).
     settings: validated per-run overrides of settings/final.yaml (dev page only).
     compare_filters: also score every output filter (dev page); otherwise only the chosen one.
@@ -112,8 +138,11 @@ def run(hangar_path, object_path, system_path, out_dir, object_units="m",
     if max_views:
         params["max_views"] = max_views
     hangar = trimesh.load(hangar_path, force="mesh")
-    obj_world = place_object(trimesh.load(object_path, force="mesh"), object_units,
-                             object_xy, object_yaw_deg)
+    raw_obj = trimesh.load(object_path, force="mesh")
+    obj_world = place_object(raw_obj, object_units, object_xy, object_yaw_deg, fit_length_m)
+    if fit_length_m:
+        warnings = list(warnings) + [f"Object rescaled so its longest side is {float(fit_length_m):g} m (dev option, not part of the final run)."]
+    warnings = list(warnings) + check_object_size(raw_obj, obj_world, hangar, object_units)
 
     world = World(hangar, obj_world, models, seed=seed)
     progress(dict(stage="building hangar map"))
@@ -207,12 +236,13 @@ def main():
     ap.add_argument("--object-units", default="m", choices=list(ss.UNIT_TO_M))
     ap.add_argument("--object-xy", type=float, nargs=2, default=[0.0, 0.0])
     ap.add_argument("--object-yaw", type=float, default=0.0)
+    ap.add_argument("--fit-length", type=float, default=None, help="dev: rescale the object so its longest side is this many metres")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max-views", type=int, default=None)
     a = ap.parse_args()
     try:
         s = run(a.hangar, a.object, a.system, a.out, a.object_units, tuple(a.object_xy),
-                a.object_yaw, a.seed, a.max_views)
+                a.object_yaw, a.seed, a.max_views, fit_length_m=a.fit_length)
     except ConfigError as e:
         raise SystemExit(f"Config error: {e}")
     print(json.dumps(_j(s), indent=2))

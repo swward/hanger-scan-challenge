@@ -52,3 +52,32 @@ def test_api_result_carries_replay(run_dir, monkeypatch):
     assert body["replay"]["platforms"] and body["n_replay_points"] > 0
     assert len(body["replay_points"]) > 0 and len(body["replay_point_times"]) > 0
     assert c.get("/models/").status_code in (200, 404)         # mount exists
+
+
+def test_object_size_guard():
+    import trimesh
+    from simulator.mission import ObjectError, check_object_size, place_object
+    hangar = trimesh.load(str(ROOT / "assets/hangar_standin.stl"), force="mesh")
+    train = trimesh.creation.box(extents=(37, 218, 29))            # a 218 mm model entered as metres
+    with pytest.raises(ObjectError, match="mm"):
+        check_object_size(train, place_object(train, "m"), hangar, "m")
+    w = check_object_size(train, place_object(train, "mm"), hangar, "mm")
+    assert w and "units mistake" in w[0]
+    ok = trimesh.creation.box(extents=(20, 20, 5))
+    assert check_object_size(ok, place_object(ok, "m"), hangar, "m") == []
+
+
+def test_fit_length_rescales_longest_side():
+    import trimesh
+    from simulator.mission import place_object
+    m = trimesh.creation.box(extents=(37, 218, 29))
+    assert abs(max(place_object(m, "mm", fit_length_m=20).extents) - 20) < 1e-6
+    assert abs(max(place_object(m, "m").extents) - 218) < 1e-6
+
+
+def test_final_page_rejects_rescale(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app.main as m
+    monkeypatch.setattr(m, "DEV_MODE", False)
+    r = TestClient(m.app).post("/api/missions", files={"file": ("a.stl", b"x")}, data={"fit_length_m": "20"})
+    assert r.status_code == 403

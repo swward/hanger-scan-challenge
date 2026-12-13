@@ -163,7 +163,7 @@ def _mesh_payload(mesh) -> dict:
     return {"vertices": _b64(mesh.vertices, np.float32), "faces": _b64(mesh.faces, np.uint32)}
 
 
-def _run_job(job_id: str, upload: Path, units: str, settings: dict | None):
+def _run_job(job_id: str, upload: Path, units: str, settings: dict | None, fit_length_m: float | None = None):
     job = _jobs[job_id]
     out = JOBS_DIR / job_id
 
@@ -181,7 +181,7 @@ def _run_job(job_id: str, upload: Path, units: str, settings: dict | None):
         from simulator.mission import run
         run(str(_hangar_path()), str(upload), SYSTEM_YAML, str(out), object_units=units,
             max_views=MISSION_MAX_VIEWS, verbose=False, progress=progress,
-            settings=settings, compare_filters=settings is not None)
+            settings=settings, compare_filters=settings is not None, fit_length_m=fit_length_m)
         job["status"] = "done"
     except Exception as e:                       # report any failure to the client
         job["status"] = "error"
@@ -218,8 +218,13 @@ def hangar_mesh():
 
 @app.post("/api/missions")
 def start_mission(file: UploadFile = File(...), units: str = Form("m"),
-                  settings: str | None = Form(None)):
+                  settings: str | None = Form(None), fit_length_m: float | None = Form(None)):
     overrides = None
+    if fit_length_m is not None:                   # dev convenience only; the final run never rescales (rule 10)
+        if not DEV_MODE:
+            raise HTTPException(403, "Object rescaling is disabled; this page runs the final settings")
+        if not (0.1 <= fit_length_m <= 100):
+            raise HTTPException(400, "fit_length_m must be between 0.1 and 100")
     if settings:                                   # per-run overrides: development mode only
         if not DEV_MODE:
             raise HTTPException(403, "Custom settings are disabled; this page runs the final settings")
@@ -245,7 +250,7 @@ def start_mission(file: UploadFile = File(...), units: str = Form("m"),
     (JOBS_DIR / job_id).mkdir(parents=True, exist_ok=True)
     upload = JOBS_DIR / job_id / "upload.stl"
     upload.write_bytes(data)
-    _pool.submit(_run_job, job_id, upload, units, overrides)
+    _pool.submit(_run_job, job_id, upload, units, overrides, fit_length_m)
     return {"job_id": job_id}
 
 

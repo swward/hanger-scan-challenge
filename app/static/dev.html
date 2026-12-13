@@ -21,6 +21,9 @@
     <option value="cm">centimeters</option>
     <option value="in">inches</option>
   </select>
+  <label for="fitLen">Rescale: longest side (m), optional</label>
+  <input id="fitLen" type="number" min="0.1" max="100" step="0.1" placeholder="blank = use units above">
+  <p class="sub">Dev only: for small or hobby-scale models. Overrides the units above and is not part of the final run.</p>
 
   <h2>Settings</h2>
   <div id="settingsForm"></div>
