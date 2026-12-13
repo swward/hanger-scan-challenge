@@ -75,7 +75,7 @@ class PlatformModel:
                 xyz=np.array(m.get("xyz", [0, 0, 0]), float),
                 R=rz(rpy[2]) @ ry(rpy[1]) @ rx(rpy[0]),
                 power_w=s.get("power_w", 0.0), sphere_r=s.get("sphere_r", 0.15),
-                scan_time_s=s.get("scan_time_s", 1.0)))
+                scan_time_s=s.get("scan_time_s", 1.0), viewer_model=s.get("viewer_model")))
 
     # ---- geometry -------------------------------------------------------
     def sensor_T(self, s, i):

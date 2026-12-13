@@ -432,6 +432,15 @@ def _in_fov(cfg, loc):
     return ok
 
 
+def _voxel_thin(P, v):
+    """One point per v-metre voxel (deterministic: first point in each voxel)."""
+    if len(P) == 0:
+        return P
+    k = np.floor(P / v).astype(np.int64)
+    _, idx = np.unique(k, axis=0, return_index=True)
+    return P[np.sort(idx)]
+
+
 class AutonomousSystem:
     def __init__(self, hangar_mesh, models: dict[str, PlatformModel], params: dict, seed=0):
         self.models, self.p = models, params
@@ -449,6 +458,7 @@ class AutonomousSystem:
         self.inactive: set[str] = set()
         self.scan_log: list[dict] = []
         self.decisions: list[dict] = []
+        self.replay: list[tuple[float, np.ndarray]] = []     # (mission time, points added by that scan)
         self.frontier_hist: list[int] = []
         self.stop_reason = ""
         self.phase = "search"
@@ -550,6 +560,8 @@ class AutonomousSystem:
             objP = P[d_h > self.p["tau_object_m"]]
             objP = self.obj.add(objP, refine=self.p["stitch_refine"])
             rec["n_object_points"] = int(len(objP))
+            if len(objP):
+                self.replay.append((float(rec["t"]), _voxel_thin(objP, 0.25)))
 
             # occupancy update (subsampled rays)
             ranges = np.linalg.norm(P - o, axis=1)
@@ -730,6 +742,18 @@ class AutonomousSystem:
         self.decisions.append(dict(t=world.time, platform=pid, ok=res.ok, reason=res.reason,
                                    gain=choice["gain"], phase=choice["phase"],
                                    frontier=choice["frontier"]))
+
+    def replay_points(self, cap=120_000):
+        """(points float32 (N,3), times float32 (N,)) of everything mapped, in time order.
+        Thinned for display only; the real output is the filtered cloud."""
+        if not self.replay:
+            return np.zeros((0, 3), np.float32), np.zeros(0, np.float32)
+        P = np.concatenate([p for _, p in self.replay]).astype(np.float32)
+        T = np.concatenate([np.full(len(p), t, np.float32) for t, p in self.replay])
+        if len(P) > cap:
+            keep = np.sort(np.random.default_rng(0).choice(len(P), cap, replace=False))
+            P, T = P[keep], T[keep]
+        return P, T
 
     def converged(self, window=8, tol=0.01):
         """Stop when the last `window` views added < tol of all object voxels seen."""

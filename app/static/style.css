@@ -69,4 +69,13 @@ main { position:relative; background:var(--bg); }
 #links { position:absolute; right:14px; bottom:10px; font-size:12px; }
 #links a { color:var(--muted); margin-left:12px; text-decoration:none; border-bottom:1px solid var(--border-2); }
 #links a:hover { color:var(--accent-hi); border-color:var(--accent); }
+.legend div { font-size:13px; margin:3px 0; } .muted { color:var(--muted); font-size:12px; }
+#playback { position:absolute; left:14px; right:14px; bottom:34px; display:flex; gap:12px; align-items:center;
+            background:rgba(252,250,246,.92); border:1px solid var(--border); border-radius:var(--radius); padding:8px 12px; }
+#playback button { min-width:64px; } #playback select { width:auto; padding:3px 6px; }
+#pbTime { font-variant-numeric:tabular-nums; font-size:12.5px; color:var(--muted); min-width:92px; text-align:center; }
+.pbtrack { position:relative; flex:1; height:22px; } .pbtrack input { width:100%; margin:0; position:absolute; top:0; accent-color:var(--accent); }
+#pbTicks { position:absolute; left:0; right:0; bottom:0; height:6px; pointer-events:none; }
+#pbTicks i { position:absolute; width:3px; height:6px; margin-left:-1px; border-radius:1px; background:var(--accent); }
+#pbTicks i.col { background:var(--err); height:8px; bottom:-2px; }
 @media (max-width:800px) { body { grid-template-columns:1fr; grid-template-rows:auto 60vh; height:auto; } }

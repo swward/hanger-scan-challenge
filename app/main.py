@@ -283,7 +283,14 @@ def mission_result(job_id: str):
                 lst.append([round(v, 3) for v in ev["from_"][:3]])
             lst.append([round(v, 3) for v in ev["to"][:3]])
     obj = trimesh.load(str(out / "object_placed.stl"), force="mesh")
+    replay = json.loads((out / "replay.json").read_text()) if (out / "replay.json").exists() else None
+    rp = {}
+    if (out / "replay_points.npz").exists():
+        z = np.load(out / "replay_points.npz")
+        rp = {"replay_points": _b64(z["points"], np.float32), "replay_point_times": _b64(z["times"], np.float32),
+              "n_replay_points": int(len(z["points"]))}
     return {
+        "replay": replay, **rp,
         "summary": summary,
         "n_points_total": n_total,
         "points": _b64(pts, np.float32),
@@ -361,4 +368,7 @@ def dev_page():
     return FileResponse(STATIC_DIR / "dev.html")
 
 
+MODELS_DIR = ROOT / "assets" / "models"
+MODELS_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/models", StaticFiles(directory=str(MODELS_DIR)), name="models")   # viewer models (rule 16)
 app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")

@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = ROOT / "configs"
 SYSTEMS_DIR = ROOT / "systems"
 MAX_SENSORS = 20                      # rule 4
+MODELS_DIR = ROOT / "assets" / "models"
+MODEL_EXTS = (".urdf", ".glb", ".gltf", ".stl")
 RAYS_WARN, RAYS_ERR = 400_000, 3_000_000
 
 SENSOR_TYPES = ("scanning", "depth_camera")
@@ -50,13 +52,14 @@ AUTONOMY_DEFAULTS = {k: v[0] for k, v in AUTONOMY_KEYS.items()}
 _SENSOR_KEYS = {"name", "type", "range", "scanning", "depth_camera", "noise", "datasheet",
                 "notes", "vendor", "model", "price_usd", "weight_kg", "power_w"}
 _NOISE_KEYS = {"range_sigma_m", "range_sigma_per_m", "dropout_prob", "max_incidence_deg", "seed"}
-_PLATFORM_KEYS = {"id", "kind", "placeholder", "datasheet", "home", "workspace", "limits",
+_MODEL_KEYS = {"file", "scale", "xyz", "rpy_deg"}
+_PLATFORM_KEYS = {"viewer_model", "id", "kind", "placeholder", "datasheet", "home", "workspace", "limits",
                   "tilt_limits_deg", "body", "cable", "odometry", "battery", "sensors",
                   "notes", "vendor", "model", "price_usd", "weight_kg"}
 _LIMIT_KEYS = {"v_xy", "a_xy", "v_z", "a_z", "yaw_rate_dps", "yaw_accel_dps2", "tilt_rate_dps"}
 _ODO_KEYS = {"pos_sigma_frac", "yaw_sigma_deg_per_m", "yaw_sigma_frac", "tilt_sigma_deg"}
 _BATTERY_KEYS = {"capacity_wh", "charge_time_h", "idle_w", "motion_w", "reserve_frac"}
-_SENSOR_MOUNT_KEYS = {"sensor", "mount", "power_w", "scan_time_s", "sphere_r", "notes", "price_usd"}
+_SENSOR_MOUNT_KEYS = {"viewer_model", "sensor", "mount", "power_w", "scan_time_s", "sphere_r", "notes", "price_usd"}
 
 
 class ConfigError(ValueError):
@@ -158,6 +161,47 @@ def _vec(rep, v, n, where):
         rep.err(f"{where}: must be a list of {n} numbers")
         return None
     return v
+
+
+# ---------------------------------------------------------------- 3D models (rule 16)
+def normalize_model(spec) -> dict | None:
+    """Model spec -> {file, url, exists, scale, xyz, rpy_deg}, or None if absent/invalid."""
+    if not isinstance(spec, dict) or not isinstance(spec.get("file"), str):
+        return None
+    f = spec["file"].replace("\\", "/")
+    if f.startswith("/") or ".." in f.split("/") or re.match(r"^[A-Za-z]:", f):
+        return None
+    return dict(file=f, url="/models/" + f, exists=(MODELS_DIR / f).is_file(),
+                scale=float(spec.get("scale", 1.0)), xyz=list(spec.get("xyz", [0, 0, 0])),
+                rpy_deg=list(spec.get("rpy_deg", [0, 0, 0])))
+
+
+def _check_model(rep, spec, where):
+    """Validate a model entry. Returns True if usable (valid and the file exists)."""
+    if spec is None:
+        return False
+    if not isinstance(spec, dict):
+        rep.err(f"{where}.viewer_model: must be a mapping with a file entry")
+        return False
+    _unknown_keys(rep, spec, _MODEL_KEYS, f"{where}.viewer_model")
+    f = spec.get("file")
+    if not isinstance(f, str) or not f:
+        rep.err(f"{where}.viewer_model.file: required (path inside assets/models/, e.g. 'my_robot/robot.urdf')")
+        return False
+    if normalize_model(spec) is None:
+        rep.err(f"{where}.viewer_model.file: must be a relative path inside assets/models/ (no '..', no drive letters)")
+        return False
+    if not f.lower().endswith(MODEL_EXTS):
+        rep.err(f"{where}.viewer_model.file: unsupported type; use one of {list(MODEL_EXTS)}")
+        return False
+    _num(rep, spec, "scale", f"{where}.viewer_model", lo=0.0, lo_open=True, required=False)
+    for key in ("xyz", "rpy_deg"):
+        if key in spec:
+            _vec(rep, spec[key], 3, f"{where}.viewer_model.{key}")
+    if not (MODELS_DIR / f).is_file():
+        rep.warn(f"{where}.viewer_model.file: '{f}' not found in assets/models/; the viewer will draw a placeholder")
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- sensors
@@ -283,7 +327,7 @@ def check_system(path, config_dir=CONFIG_DIR):
         return rep, d
     available = sorted(p.stem for p in Path(config_dir).glob("*.yaml"))
     sensor_reports: dict[str, Report] = {}
-    seen_ids, n_sensors = set(), 0
+    seen_ids, n_sensors, n_no_model = set(), 0, 0
 
     for i, p in enumerate(plats):
         where = f"platform #{i + 1}"
@@ -309,6 +353,11 @@ def check_system(path, config_dir=CONFIG_DIR):
             rep.warn(f"{where}: marked placeholder (not a real product yet)")
         elif not p.get("datasheet"):
             rep.warn(f"{where}: no datasheet link (rule 1/2: real hardware with real specs)")
+
+        if p.get("viewer_model") is not None:
+            _check_model(rep, p["viewer_model"], where)
+        elif not p.get("placeholder"):
+            rep.warn(f"{where}: no viewer_model entry; the viewer draws a placeholder (rule 16 needs a model of the real product)")
 
         # home + workspace
         home, ws = _mapping(rep, p, "home", where), _mapping(rep, p, "workspace", where)
@@ -402,6 +451,10 @@ def check_system(path, config_dir=CONFIG_DIR):
                 continue
             n_sensors += 1
             _unknown_keys(rep, s, _SENSOR_MOUNT_KEYS, sw)
+            if s.get("viewer_model") is not None:
+                _check_model(rep, s["viewer_model"], sw)
+            else:
+                n_no_model += 1
             ref = s.get("sensor")
             if not isinstance(ref, str):
                 rep.err(f"{sw}.sensor: required (the file name in configs/ without .yaml)")
@@ -424,6 +477,9 @@ def check_system(path, config_dir=CONFIG_DIR):
             _num(rep, s, "scan_time_s", sw, lo=0.0, lo_open=True, required=False)
             _num(rep, s, "sphere_r", sw, lo=0.0, lo_open=True, required=False)
 
+    if n_no_model:
+        rep.warn(f"{n_no_model} of {n_sensors} mounted sensors have no viewer_model entry; the viewer shows their "
+                 f"field of view only (rule 16 asks for a model of each real sensor)")
     if n_sensors > MAX_SENSORS:
         rep.err(f"{n_sensors} perception sensors are mounted; rule 4 allows at most {MAX_SENSORS}")
     for ref, sr in sensor_reports.items():

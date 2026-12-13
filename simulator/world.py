@@ -57,8 +57,23 @@ class World:
         self.events: list[dict] = []
         self.energy_wh = {pid: 0.0 for pid in models}
         self.charge_events: list[dict] = []
+        # Keyframes (t, state) per platform for the viewer's playback. Piecewise-linear between
+        # keyframes; a keyframe is written at the start and end of every action so that a
+        # platform holds still while another one is working.
+        self.track = {pid: [(0.0, m.home.copy())] for pid, m in models.items()}
 
     # ------------------------------------------------------------------ API
+    def _key(self, pid):
+        t, st = self.time, self._state[pid]
+        last_t, last_s = self.track[pid][-1]
+        if t == last_t and np.array_equal(st, last_s):
+            return
+        self.track[pid].append((t, st.copy()))
+
+    def export_track(self) -> dict:
+        """{platform: [[t, x, y, z, yaw, tilt], ...]} for the replay file."""
+        return {pid: [[float(t), *map(float, st)] for t, st in kf] for pid, kf in self.track.items()}
+
     def soc(self, pid):
         return self._soc[pid] if self.models[pid].battery else 1.0
 
@@ -71,9 +86,11 @@ class World:
         pts, miss = ss.scan_local(self._both, cfg, dirs, T, self._rng)
         if len(miss) > 20000:
             miss = miss[self._rng.choice(len(miss), 20000, replace=False)]
+        self._key(pid)
         self._advance(pid, sn["scan_time_s"], moving=False)
+        self._key(pid)
         self.events.append(dict(t=self.time, type="scan", platform=pid, sensor=sn["name"],
-                                n_points=int(len(pts))))
+                                sensor_index=i, n_points=int(len(pts))))
         return pts, miss, cfg
 
     def move(self, pid, target) -> MoveResult:
@@ -99,8 +116,10 @@ class World:
         if not hit:
             done = n
         dur = m.travel_time(s0, s_prev)
+        self._key(pid)                                  # hold until the move starts
         self._state[pid] = s_prev
         self._advance(pid, dur, moving=True)
+        self._key(pid)
         true_delta = s_prev - s0
         odo = m.odo_noise(true_delta, self._rng)
         tilt_reading = float(s_prev[4] + self._rng.normal() * np.deg2rad(m.odo.get("tilt_sigma_deg", 0.05)))
@@ -125,9 +144,11 @@ class World:
             return False                       # missed the dock
         used = 1.0 - self._soc[pid]
         dt = used * m.battery["charge_time_h"] * 3600.0
+        self._key(pid)
         self._state[pid] = h.copy()            # docking mechanism aligns the robot
         self._soc[pid] = 1.0
         self.time += dt
+        self._key(pid)
         self.charge_events.append(dict(t=self.time, platform=pid, charge_time_s=dt))
         return True
 

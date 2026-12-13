@@ -124,3 +124,36 @@ def test_system_endpoints(monkeypatch, tmp_path):
     assert c.get("/api/systems/nope/check").status_code == 404
     schema = {s["key"]: s for s in c.get("/api/settings/schema").json()}
     assert "example_system" in schema["system"]["options"]
+
+
+# ---- viewer_model (rule 16) ----
+def test_viewer_model_accepts_valid_and_warns_when_file_missing(cfgs):
+    cdir, system, tmp = cfgs
+    system["platforms"][0]["viewer_model"] = {"file": "nope/robot.urdf", "scale": 2.0, "xyz": [0, 0, 1]}
+    rep = _check_system(cdir, system, tmp)
+    assert rep.ok
+    assert any("not found in assets/models" in w for w in rep.warnings)
+
+
+@pytest.mark.parametrize("bad", [
+    {"file": "../secrets.urdf"}, {"file": "/etc/x.urdf"}, {"file": "C:/x.urdf"},
+    {"file": "robot.exe"}, {"scale": 1.0}, {"file": "a.glb", "scale": -1},
+    "robot.urdf",
+])
+def test_viewer_model_rejects_bad_entries(cfgs, bad):
+    cdir, system, tmp = cfgs
+    system["platforms"][0]["viewer_model"] = bad
+    assert not _check_system(cdir, system, tmp).ok
+
+
+def test_viewer_model_on_sensor_mount(cfgs):
+    cdir, system, tmp = cfgs
+    system["platforms"][0]["sensors"][0]["viewer_model"] = {"file": "s/lidar.glb"}
+    assert _check_system(cdir, system, tmp).ok
+
+
+def test_viewer_model_unknown_key_is_flagged(cfgs):
+    cdir, system, tmp = cfgs
+    system["platforms"][0]["viewer_model"] = {"file": "a.glb", "scael": 1}
+    rep = _check_system(cdir, system, tmp)
+    assert any("scael" in m for m in rep.warnings + getattr(rep, "errors", []))

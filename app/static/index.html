@@ -31,9 +31,18 @@
       <label><input id="tHangar" type="checkbox" checked> Hangar</label>
       <label><input id="tPts" type="checkbox" checked> <span class="sw" style="background:#3f7ca8"></span> Scanned point cloud</label>
       <label><input id="tPaths" type="checkbox" checked> Platform paths</label>
+      <label><input id="tPlat" type="checkbox" checked> Robots (models or placeholders)</label>
+      <label><input id="tFov" type="checkbox" checked> Sensor fields of view</label>
       <label><input id="tCol" type="checkbox" checked> <span class="sw" style="background:#d64545"></span> Collisions</label>
       <label><input id="tObj" type="checkbox"> Uploaded object (ground-truth overlay)</label>
     </div>
+    <label for="fovRange">Field-of-view display range</label>
+    <select id="fovRange">
+      <option value="5">5 m</option><option value="15" selected>15 m</option>
+      <option value="40">40 m</option><option value="1000">full sensor range</option>
+    </select>
+    <h2>Robots</h2>
+    <div id="legendPlatforms" class="legend"></div>
     <h2>Mission summary</h2>
     <table id="summary"></table>
     <h2>Collisions</h2>
@@ -44,13 +53,24 @@
 </aside>
 <main>
   <div id="view"></div>
+  <div id="playback" style="display:none">
+    <button id="pbPlay" class="small">Play</button>
+    <div class="pbtrack"><input id="pbSlider" type="range" min="0" max="1" step="0.01" value="0"><div id="pbTicks"></div></div>
+    <span id="pbTime">0:00 / 0:00</span>
+    <select id="pbSpeed" aria-label="Playback speed">
+      <option value="1">1&times;</option><option value="10" selected>10&times;</option>
+      <option value="60">60&times;</option><option value="300">300&times;</option>
+    </select>
+  </div>
   <div id="hint">drag: rotate &middot; scroll: zoom &middot; right-drag: pan</div>
   <div id="links"><a href="/legacy.html">single-pose sensor test</a></div>
 </main>
 <script type="importmap">
 { "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "urdf-loader": "https://cdn.jsdelivr.net/npm/urdf-loader@0.12.1/src/URDFLoader.js"
 } }
 </script>
 <script type="module" src="mission_app.js"></script>

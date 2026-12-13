@@ -1,6 +1,7 @@
 // Shared by index.html (final settings, locked) and dev.html (editable settings + filter comparison).
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { Replay } from "./replay.js";
 
 const $ = (id) => document.getElementById(id);
 const DEV = document.body.dataset.dev === "1";
@@ -42,7 +43,8 @@ function resize() {
 }
 addEventListener("resize", resize);
 resize();
-(function loop() { controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
+let replay = null;                 // set once the colour helper exists (below)
+(function loop(now) { controls.update(); replay?.update(now); renderer.render(scene, camera); requestAnimationFrame(loop); })(performance.now());
 
 const b64ToBuf = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer;
 function meshGeometry(m) {
@@ -61,7 +63,10 @@ function dispose(obj) {
 const layers = { hangar: null, pts: null, paths: null, col: null, obj: null };
 const toggles = { hangar: $("tHangar"), pts: $("tPts"), paths: $("tPaths"), col: $("tCol"), obj: $("tObj") };
 function applyVisibility() {
-  for (const k in layers) if (layers[k]) layers[k].visible = toggles[k].checked;
+  for (const k in layers) {
+    if (k === "pts" && replay?.rep) { replay.setPtsOn(toggles.pts.checked); continue; }   // playback owns point visibility
+    if (layers[k]) layers[k].visible = toggles[k].checked;
+  }
 }
 Object.values(toggles).forEach(t => t.addEventListener("change", applyVisibility));
 
@@ -80,6 +85,12 @@ async function loadHangar() {
 }
 
 const PLATFORM_COLORS = THEME.paths;
+let platformOrder = [];
+const colorFor = (pid) => {
+  let i = platformOrder.indexOf(pid); if (i < 0) { platformOrder.push(pid); i = platformOrder.length - 1; }
+  return PLATFORM_COLORS[i % PLATFORM_COLORS.length];
+};
+replay = new Replay(scene, THEME, colorFor);
 
 function showResult(res) {
   for (const k of ["pts", "paths", "col", "obj"]) { dispose(layers[k]); layers[k] = null; }
@@ -100,8 +111,9 @@ function showResult(res) {
   scene.add(layers.pts);
 
   const pathGrp = new THREE.Group();
-  Object.entries(res.paths).forEach(([pid, p], i) => {
-    const color = PLATFORM_COLORS[i % PLATFORM_COLORS.length];
+  platformOrder = Object.keys(res.replay?.platforms || res.paths).sort();
+  Object.entries(res.paths).forEach(([pid, p]) => {
+    const color = colorFor(pid);
     const g = new THREE.BufferGeometry().setFromPoints(p.map(v => new THREE.Vector3(...v)));
     pathGrp.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color })));
     pathGrp.add(new THREE.Points(g.clone(), new THREE.PointsMaterial({ color, size: 0.5 })));
@@ -110,7 +122,7 @@ function showResult(res) {
   scene.add(pathGrp);
 
   const colGrp = new THREE.Group();
-  for (const k of res.collisions) {
+  for (const k of (res.replay ? [] : res.collisions)) {    // with a replay, collision markers appear at their time
     const s = new THREE.Mesh(new THREE.SphereGeometry(0.9, 16, 12),
       new THREE.MeshBasicMaterial({ color: THEME.collision, transparent: true, opacity: 0.85 }));
     s.position.set(...k.point);
@@ -118,12 +130,46 @@ function showResult(res) {
   }
   layers.col = colGrp;
   scene.add(colGrp);
+  setupPlayback(res);
 
   layers.obj = new THREE.Mesh(meshGeometry(res.object_overlay), new THREE.MeshStandardMaterial({
     color: THEME.overlay, transparent: true, opacity: 0.28, side: THREE.DoubleSide }));
   scene.add(layers.obj);
   applyVisibility();
 }
+
+// ---------------- playback (rule 16) ----------------
+const pb = { bar: $("playback"), play: $("pbPlay"), slider: $("pbSlider"), time: $("pbTime"),
+             speed: $("pbSpeed"), ticks: $("pbTicks") };
+const fmtClock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+function setupPlayback(res) {
+  if (!res.replay) { replay.clear(); pb.bar.style.display = "none"; return; }
+  const f32 = (b) => new Float32Array(b64ToBuf(b));
+  replay.load(res.replay, res.replay_points ? f32(res.replay_points) : null,
+              res.replay_point_times ? f32(res.replay_point_times) : null, layers.pts);
+  replay.setPtsOn(toggles.pts.checked);
+  replay.speed = +pb.speed.value;
+  pb.bar.style.display = "flex";
+  pb.slider.max = replay.duration; pb.slider.step = replay.duration / 2000; pb.slider.value = replay.duration;
+  const d = replay.duration;
+  const tick = (t, cls, title) => `<i class="${cls}" style="left:${100 * t / d}%" title="${title}"></i>`;
+  pb.ticks.innerHTML = res.replay.collisions.map(k => tick(k.t, "col", `collision: ${k.platform} with ${k.with_}`)).join("")
+    + res.replay.charges.map(c => tick(c.t, "chg", `${c.platform} charging`)).join("");
+  const L = $("legendPlatforms");
+  if (L) L.innerHTML = Object.entries(res.replay.platforms).map(([pid, p]) =>
+    `<div><span class="sw" style="background:#${new THREE.Color(colorFor(pid)).getHexString()}"></span> ${pid} <span class="muted">${p.kind}${p.placeholder ? " &middot; placeholder model" : ""}</span></div>`).join("");
+}
+replay.onTick = (t, d) => {
+  pb.slider.value = t; pb.time.textContent = `${fmtClock(t)} / ${fmtClock(d)}`;
+  pb.play.textContent = replay.playing ? "Pause" : (t >= d - 1e-6 ? "Replay" : "Play");
+};
+pb.play.addEventListener("click", () => { replay.playing ? replay.pause() : replay.play(); replay.seek(replay.t); });
+pb.slider.addEventListener("input", () => { replay.pause(); replay.seek(+pb.slider.value); });
+pb.speed.addEventListener("change", () => { replay.speed = +pb.speed.value; });
+const bind = (id, fn) => $(id)?.addEventListener("change", (e) => { fn(e.target); replay.seek(replay.t); });
+bind("tPlat", (e) => { replay.opts.platforms = e.checked; });
+bind("tFov", (e) => { replay.opts.fov = e.checked; });
+$("fovRange")?.addEventListener("change", (e) => replay.setFovRange(+e.target.value));
 
 // ---------------- summary panel ----------------
 const fmtTime = (s) => s >= 3600 ? (s / 3600).toFixed(2) + " h" : (s / 60).toFixed(1) + " min";

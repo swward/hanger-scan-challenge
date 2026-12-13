@@ -21,7 +21,7 @@ import yaml
 import sensorsim as ss
 from .autonomy import AutonomousSystem
 from . import settings as cfgmod
-from .validate import AUTONOMY_DEFAULTS, ConfigError, check_system
+from .validate import AUTONOMY_DEFAULTS, ConfigError, check_system, normalize_model
 from .platforms import PlatformModel
 from .world import World
 
@@ -44,6 +44,32 @@ def load_system(path, config_dir=ROOT / "configs"):
     sensors = {n: ss.SensorConfig.from_yaml(str(Path(config_dir) / f"{n}.yaml")) for n in needed}
     models = {p["id"]: PlatformModel(p, sensors) for p in cfg["platforms"]}
     return cfg, models, rep.warnings
+
+
+def build_replay(models, world) -> dict:
+    """Everything the viewer needs to animate the mission: what the hardware is (for field-of-view
+    and model display) and where every platform was over time. Uses the simulator's true state,
+    because it shows the physical world, not what the autonomy stack believed."""
+    plats = {}
+    for pid, m in models.items():
+        c = m.cfg
+        sens = []
+        for sn in m.sensors:
+            sc = sn["cfg"]
+            sens.append(dict(
+                name=sn["name"], type=sc.type, range=[sc.min_m, sc.max_m],
+                scanning=sc.raw.get("scanning") if sc.type == "scanning" else None,
+                depth_camera=sc.raw.get("depth_camera") if sc.type == "depth_camera" else None,
+                mount_xyz=[float(v) for v in sn["xyz"]], mount_R=[float(v) for v in sn["R"].flatten()],
+                model=normalize_model(sn.get("viewer_model"))))
+        plats[pid] = dict(
+            kind=m.kind, body_radius=float(m.body["radius_m"]), model=normalize_model(c.get("viewer_model")), placeholder=not (normalize_model(c.get("viewer_model")) or {}).get("exists"),
+            cable_anchor_z=(c.get("cable") or {}).get("anchor_z"), sensors=sens)
+    return dict(duration_s=float(world.time), platforms=plats, timeline=world.export_track(),
+                collisions=[dict(t=k["t"], platform=k["platform"], with_=k["with_"], point=k["point"])
+                            for k in world.collisions],
+                charges=[dict(t=c["t"], platform=c["platform"], charge_time_s=c["charge_time_s"])
+                         for c in world.charge_events])
 
 
 def place_object(mesh, units="m", xy=(0.0, 0.0), yaw_deg=0.0):
@@ -149,6 +175,10 @@ def run(hangar_path, object_path, system_path, out_dir, object_units="m",
 
     metrics = quality(pts)
     ablation = {k: quality(np.asarray(v.points)) for k, v in variants.items()}
+
+    (out / "replay.json").write_text(json.dumps(_j(build_replay(models, world))))
+    rp, rt = sysm.replay_points()
+    np.savez_compressed(out / "replay_points.npz", points=rp, times=rt)
 
     summary = dict(
         system=cfg["name"], stop_reason=sysm.stop_reason, views=views,
