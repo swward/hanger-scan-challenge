@@ -134,8 +134,8 @@ class HangarLocalizer:
         Returns (dT, fitness, rmse, n_constrained_dofs).
         """
         src = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(P)).voxel_down_sample(0.3)
-        if len(src.points) > 15000:
-            src = src.random_down_sample(15000 / len(src.points))
+        if len(src.points) > 15000:      # seeded subsample so runs are reproducible
+            src = src.select_by_index(np.random.default_rng(0).choice(len(src.points), 15000, replace=False))
         sp = np.asarray(src.points)
         tp, tn = np.asarray(self.target.points), np.asarray(self.target.normals)
         T = np.eye(4)
@@ -176,6 +176,7 @@ class ObjectModel:
         self.pcd = o3d.geometry.PointCloud()
         self.final_voxel = final_voxel
         self.stitch_log = []
+        self.scan_cells: list[np.ndarray] = []     # coarse cells touched by each scan
 
     def add(self, P, refine=True, max_shift=0.3):
         """Register new object points against the accumulated model, then merge."""
@@ -201,9 +202,63 @@ class ObjectModel:
                 new.transform(r2.transformation)
                 info["applied"] = True
         self.stitch_log.append(info)
+        self.scan_cells.append(np.unique(self._keys(np.asarray(new.points)))) if len(new.points) else None
         self.pcd += new
         self.pcd = self.pcd.voxel_down_sample(self.final_voxel)
         return np.asarray(new.points)
+
+    CELL = 0.5
+
+    def _keys(self, P):
+        ii = np.floor(P / self.CELL).astype(np.int64) + 5000
+        return (ii[:, 0] * 10_000 + ii[:, 1]) * 10_000 + ii[:, 2]
+
+    def _cluster_filter(self, pcd, eps, min_cluster):
+        """Drop small isolated clusters (floating stragglers). eps is deliberately large so
+        genuinely sparse but connected surface (far-range returns) is kept."""
+        if len(pcd.points) == 0:
+            return pcd
+        lab = np.asarray(pcd.cluster_dbscan(eps=eps, min_points=5))
+        ok = lab >= 0
+        if ok.any():
+            sizes = np.bincount(lab[ok])
+            ok &= np.isin(lab, np.flatnonzero(sizes >= min_cluster))
+        return pcd.select_by_index(np.flatnonzero(ok))
+
+    def _persist(self, min_scans):
+        """Keep points in coarse cells observed by >= min_scans distinct scans."""
+        P = self.points()
+        if len(P) == 0 or not self.scan_cells:
+            return self.pcd
+        keys, counts = np.unique(np.concatenate(self.scan_cells), return_counts=True)
+        keep = np.isin(self._keys(P), keys[counts >= min_scans])
+        return self.pcd.select_by_index(np.flatnonzero(keep))
+
+    def apply_filter(self, name, p):
+        """Output filter `name` with parameters from settings dict `p`.
+          raw             - everything that was stitched
+          radius_outlier  - radius outlier removal (density-sensitive)
+          persist         - cells seen by >= persist_min_scans scans
+          cluster         - drop small isolated clusters
+          persist+cluster - persist, then cluster
+        """
+        if name == "raw" or len(self.pcd.points) == 0:
+            return self.pcd
+        if name == "radius_outlier":
+            return self.pcd.remove_radius_outlier(
+                nb_points=int(p["radius_outlier_nb_points"]),
+                radius=float(p["radius_outlier_radius_m"]))[0]
+        cl = lambda x: self._cluster_filter(x, float(p["cluster_eps_m"]), int(p["cluster_min_points"]))
+        if name == "persist":
+            return self._persist(int(p["persist_min_scans"]))
+        if name == "cluster":
+            return cl(self.pcd)
+        if name == "persist+cluster":
+            return cl(self._persist(int(p["persist_min_scans"])))
+        raise ValueError(f"unknown filter '{name}'")
+
+    def variants(self, p, names):
+        return {n: self.apply_filter(n, p) for n in names}
 
     def points(self):
         return np.asarray(self.pcd.points)
@@ -278,6 +333,14 @@ class AutonomousSystem:
                     P = pts_l @ T[:3, :3].T + T[:3, 3]
             rec["localized"] = bool(ok)
             if not ok:                      # never map from an unverified pose
+                self.scan_log.append(rec)
+                continue
+            # Optional quality gate: only trust object points from tightly registered scans.
+            gate = (rec["loc_fitness"] >= self.p.get("obj_gate_fitness", 0.0)
+                    and rec["loc_rmse"] <= self.p.get("obj_gate_rmse", 1e9)
+                    and rec["loc_dof"] >= self.p.get("obj_gate_dof", 0))
+            rec["gated_out"] = not gate
+            if not gate:
                 self.scan_log.append(rec)
                 continue
 

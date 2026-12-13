@@ -20,6 +20,7 @@ import yaml
 
 import sensorsim as ss
 from .autonomy import AutonomousSystem
+from . import settings as cfgmod
 from .platforms import PlatformModel
 from .world import World
 
@@ -66,13 +67,19 @@ def _j(o):
 
 def run(hangar_path, object_path, system_path, out_dir, object_units="m",
         object_xy=(0.0, 0.0), object_yaw_deg=0.0, seed=0, max_views=None, verbose=True,
-        progress=None):
-    """progress: optional callback receiving small status dicts (used by the web app)."""
+        progress=None, overrides=None, settings=None, compare_filters=False):
+    """progress: optional callback receiving small status dicts (used by the web app).
+    settings: validated per-run overrides of settings/final.yaml (dev page only).
+    compare_filters: also score every output filter (dev page); otherwise only the chosen one.
+    overrides: raw autonomy-parameter overrides for internal tools (e.g. the ablation script)."""
     t0 = time.time()
     progress = progress or (lambda d: None)
     progress(dict(stage="loading meshes"))
     cfg, models, warnings = load_system(system_path)
     params = dict(cfg["autonomy"])
+    params.update(cfgmod.load_final())                      # saved final settings
+    params.update(cfgmod.validate(settings or {}))          # per-run dev overrides
+    params.update(overrides or {})
     if max_views:
         params["max_views"] = max_views
     hangar = trimesh.load(hangar_path, force="mesh")
@@ -104,6 +111,8 @@ def run(hangar_path, object_path, system_path, out_dir, object_units="m",
         views += 1
         pid = choice["pid"]                           # evaluation only: pose-estimate error
         pose_err.append(float(np.linalg.norm(sysm.est[pid][:3] - world.debug_true_state(pid)[:3])))
+        for rec in sysm.scan_log[-len(models[pid].sensors):]:
+            rec["pose_err_m"] = pose_err[-1]
         progress(dict(stage="scanning", views=views, max_views=params["max_views"],
                       phase=choice["phase"], object_points=int(len(sysm.obj.points())),
                       collisions=len(world.collisions), mission_time_s=world.time))
@@ -117,16 +126,26 @@ def run(hangar_path, object_path, system_path, out_dir, object_units="m",
     progress(dict(stage="evaluating"))
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    pts = sysm.obj.points()
-    o3d.io.write_point_cloud(str(out / "pointcloud.ply"), sysm.obj.pcd)
+    names = cfgmod.FILTER_NAMES if compare_filters else [params["final_filter"]]
+    variants = sysm.obj.variants(params, names)
+    chosen = variants[params["final_filter"]]
+    pts = np.asarray(chosen.points)
+    o3d.io.write_point_cloud(str(out / "pointcloud.ply"), chosen)
     obj_world.export(out / "object_placed.stl")       # for the viewer's ground-truth overlay
 
     # evaluation against ground truth (NOT used by the system)
-    metrics = ss.basic_metrics(obj_world, pts, coverage_tol_m=0.2) if len(pts) else {}
-    if len(pts):
-        from .geom import distance, make_scene
-        dd = distance(make_scene(obj_world), pts)
-        metrics["clutter_fraction_gt_0.3m"] = float((dd > 0.3).mean())
+    from .geom import distance, make_scene
+    gt_scene = make_scene(obj_world)
+
+    def quality(P):
+        if len(P) == 0:
+            return dict(n_points=0)
+        q = ss.basic_metrics(obj_world, P, coverage_tol_m=0.2)
+        q["clutter_fraction_gt_0.3m"] = float((distance(gt_scene, P) > 0.3).mean())
+        return q
+
+    metrics = quality(pts)
+    ablation = {k: quality(np.asarray(v.points)) for k, v in variants.items()}
 
     summary = dict(
         system=cfg["name"], stop_reason=sysm.stop_reason, views=views,
@@ -136,7 +155,8 @@ def run(hangar_path, object_path, system_path, out_dir, object_units="m",
         energy_wh=world.energy_wh, charge_events=world.charge_events,
         pose_error_m=dict(mean=float(np.mean(pose_err)) if pose_err else None,
                           max=float(np.max(pose_err)) if pose_err else None),
-        metrics=metrics, warnings=warnings)
+        metrics=metrics, filter_ablation=ablation if compare_filters else None,
+        settings_used={k: params[k] for k in cfgmod.defaults()}, warnings=warnings)
     (out / "summary.json").write_text(json.dumps(_j(summary), indent=2))
     (out / "run_log.json").write_text(json.dumps(_j(dict(
         collisions=world.collisions, events=world.events, scans=sysm.scan_log,

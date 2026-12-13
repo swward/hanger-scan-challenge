@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import trimesh
@@ -28,6 +29,7 @@ import open3d as o3d
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import sensorsim as ss  # noqa: E402
+from simulator import settings as cfgmod  # noqa: E402
 
 CONFIG_DIR = ROOT / "configs"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -161,7 +163,7 @@ def _mesh_payload(mesh) -> dict:
     return {"vertices": _b64(mesh.vertices, np.float32), "faces": _b64(mesh.faces, np.uint32)}
 
 
-def _run_job(job_id: str, upload: Path, units: str):
+def _run_job(job_id: str, upload: Path, units: str, settings: dict | None):
     job = _jobs[job_id]
     out = JOBS_DIR / job_id
 
@@ -178,7 +180,8 @@ def _run_job(job_id: str, upload: Path, units: str):
             raise ValueError(f"Mesh has {len(m.faces)} faces (max {MAX_MISSION_FACES})")
         from simulator.mission import run
         run(str(_hangar_path()), str(upload), str(SYSTEM_YAML), str(out), object_units=units,
-            max_views=MISSION_MAX_VIEWS, verbose=False, progress=progress)
+            max_views=MISSION_MAX_VIEWS, verbose=False, progress=progress,
+            settings=settings, compare_filters=settings is not None)
         job["status"] = "done"
     except Exception as e:                       # report any failure to the client
         job["status"] = "error"
@@ -214,7 +217,16 @@ def hangar_mesh():
 
 
 @app.post("/api/missions")
-def start_mission(file: UploadFile = File(...), units: str = Form("m")):
+def start_mission(file: UploadFile = File(...), units: str = Form("m"),
+                  settings: str | None = Form(None)):
+    overrides = None
+    if settings:                                   # per-run overrides: development mode only
+        if not DEV_MODE:
+            raise HTTPException(403, "Custom settings are disabled; this page runs the final settings")
+        try:
+            overrides = cfgmod.validate(json.loads(settings))
+        except (ValueError, json.JSONDecodeError) as e:
+            raise HTTPException(400, f"Invalid settings: {e}")
     if units not in ss.UNIT_TO_M:
         raise HTTPException(400, f"units must be one of {list(ss.UNIT_TO_M)}")
     if not (file.filename or "").lower().endswith(".stl"):
@@ -233,7 +245,7 @@ def start_mission(file: UploadFile = File(...), units: str = Form("m")):
     (JOBS_DIR / job_id).mkdir(parents=True, exist_ok=True)
     upload = JOBS_DIR / job_id / "upload.stl"
     upload.write_bytes(data)
-    _pool.submit(_run_job, job_id, upload, units)
+    _pool.submit(_run_job, job_id, upload, units, overrides)
     return {"job_id": job_id}
 
 
@@ -282,6 +294,56 @@ def mission_result(job_id: str):
         "scans": {"total": len(log["scans"]),
                   "localized": sum(s["localized"] for s in log["scans"])},
     }
+
+
+# ======================================================================== #
+# Settings: final (locked) vs development (editable)
+# ======================================================================== #
+DEV_MODE = os.environ.get("DEV_MODE", "0") == "1"
+
+
+def _require_dev():
+    if not DEV_MODE:
+        raise HTTPException(403, "Development mode is off (set DEV_MODE=1 to enable)")
+
+
+@app.get("/api/config")
+def app_config():
+    return {"dev": DEV_MODE}
+
+
+@app.get("/api/settings/active")
+def settings_active():
+    """Read-only: the settings the final page runs with."""
+    return cfgmod.load_final()
+
+
+@app.get("/api/settings/schema")
+def settings_schema():
+    _require_dev()
+    return cfgmod.SCHEMA
+
+
+@app.get("/api/settings/final")
+def settings_final():
+    _require_dev()
+    return cfgmod.load_final()
+
+
+@app.put("/api/settings/final")
+def settings_save_final(body: dict = Body(...)):
+    """Save the given settings as the final settings (merged into the existing file)."""
+    _require_dev()
+    try:
+        return cfgmod.save_final(body)
+    except ValueError as e:
+        raise HTTPException(400, f"Invalid settings: {e}")
+
+
+@app.get("/dev.html")
+def dev_page():
+    _require_dev()
+    return FileResponse(STATIC_DIR / "dev.html")
 
 
 app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")

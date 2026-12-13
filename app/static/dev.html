@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autonomous Scan Mission - development</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-dev="1">
+<aside>
+  <h1>Development console <span class="badge dev">dev</span></h1>
+  <p class="sub">Try settings per run and compare output filters. "Save as final" writes <code>settings/final.yaml</code>, which the final page runs with.</p>
+
+  <label for="file">Object STL</label>
+  <input id="file" type="file" accept=".stl">
+  <label for="units">STL units</label>
+  <select id="units">
+    <option value="m" selected>meters</option>
+    <option value="mm">millimeters</option>
+    <option value="cm">centimeters</option>
+    <option value="in">inches</option>
+  </select>
+
+  <h2>Settings</h2>
+  <div id="settingsForm"></div>
+  <button id="resetSettings" class="secondary">Reset form to saved final settings</button>
+  <button id="saveFinal" class="secondary">Save current settings as final</button>
+
+  <button id="run">Run mission with these settings</button>
+  <div id="bar"><div></div></div>
+  <div id="status"></div>
+
+  <div id="results" style="display:none">
+    <h2>Filter comparison (this run)</h2>
+    <table id="compare"></table>
+    <p class="sub" style="margin-top:6px">Same raw cloud, different output filters, scored against ground truth. Click "use" to select a filter in the form.</p>
+
+    <h2>Layers</h2>
+    <div class="toggles">
+      <label><input id="tHangar" type="checkbox" checked> Hangar</label>
+      <label><input id="tPts" type="checkbox" checked> <span class="sw" style="background:#4cc2ff"></span> Scanned point cloud</label>
+      <label><input id="tPaths" type="checkbox" checked> Platform paths</label>
+      <label><input id="tCol" type="checkbox" checked> <span class="sw" style="background:#ff4d4d"></span> Collisions</label>
+      <label><input id="tObj" type="checkbox"> Uploaded object (ground-truth overlay)</label>
+    </div>
+    <h2>Mission summary</h2>
+    <table id="summary"></table>
+    <h2>Collisions</h2>
+    <div id="collisions"></div>
+    <h2>Notes</h2>
+    <ul class="list" id="notes"></ul>
+  </div>
+</aside>
+<main>
+  <div id="view"></div>
+  <div id="hint">drag: rotate &middot; scroll: zoom &middot; right-drag: pan</div>
+  <div id="links"><a href="/">final page</a><a href="/legacy.html">single-pose sensor test</a></div>
+</main>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module" src="mission_app.js"></script>
+</body>
+</html>

@@ -13,6 +13,7 @@ autonomy:
   min_loc_points: 800
   min_loc_fitness: 0.3
   stitch_refine: true
+  final_filter: cluster     # output filter: raw | radius_outlier | persist | cluster | persist+cluster
   max_map_rays: 30000
   frontier_clear_m: 0.75
   max_frontier_eval: 800
