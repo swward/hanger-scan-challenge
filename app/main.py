@@ -6,15 +6,24 @@ Run from the repo root:
 from __future__ import annotations
 
 import base64
+import json
 import os
+import re
+import shutil
 import sys
 import tempfile
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+import trimesh
+import open3d as o3d
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -119,6 +128,159 @@ def simulate(
         "points": _b64(show, np.float32),
         "n_points_shown": int(len(show)),
         "poses": [T[:3, 3].round(4).tolist() for T in poses],
+    }
+
+
+# ======================================================================== #
+# Autonomous mission jobs (hangar + uploaded object -> stitched point cloud)
+# ======================================================================== #
+JOBS_DIR = ROOT / "runs" / "jobs"
+SYSTEM_YAML = Path(os.environ.get("SYSTEM_YAML", ROOT / "systems" / "example_system.yaml"))
+MISSION_MAX_VIEWS = int(os.environ["MISSION_MAX_VIEWS"]) if os.environ.get("MISSION_MAX_VIEWS") else None
+MAX_MISSION_UPLOAD = 50 * 1024 * 1024
+MAX_MISSION_FACES = 1_000_000
+MAX_QUEUE = 5
+KEEP_JOBS = 20
+MAX_RESULT_POINTS = 300_000
+
+_pool = ThreadPoolExecutor(max_workers=1)        # one mission at a time (CPU heavy)
+_jobs: dict[str, dict] = {}
+_lock = threading.Lock()
+
+
+def _hangar_path() -> Path:
+    env = os.environ.get("HANGAR_STL")
+    for p in ([Path(env)] if env else []) + [ROOT / "assets" / "hangar.stl",
+                                             ROOT / "assets" / "hangar_standin.stl"]:
+        if p.exists():
+            return p
+    raise HTTPException(503, "No hangar STL found (put it at assets/hangar.stl)")
+
+
+def _mesh_payload(mesh) -> dict:
+    return {"vertices": _b64(mesh.vertices, np.float32), "faces": _b64(mesh.faces, np.uint32)}
+
+
+def _run_job(job_id: str, upload: Path, units: str):
+    job = _jobs[job_id]
+    out = JOBS_DIR / job_id
+
+    def progress(d):
+        job["progress"].update(d)
+
+    try:
+        job["status"] = "running"
+        job["started"] = time.time()
+        m = trimesh.load(str(upload), force="mesh")
+        if not isinstance(m, trimesh.Trimesh) or len(m.faces) == 0:
+            raise ValueError("File did not contain a valid triangle mesh")
+        if len(m.faces) > MAX_MISSION_FACES:
+            raise ValueError(f"Mesh has {len(m.faces)} faces (max {MAX_MISSION_FACES})")
+        from simulator.mission import run
+        run(str(_hangar_path()), str(upload), str(SYSTEM_YAML), str(out), object_units=units,
+            max_views=MISSION_MAX_VIEWS, verbose=False, progress=progress)
+        job["status"] = "done"
+    except Exception as e:                       # report any failure to the client
+        job["status"] = "error"
+        job["error"] = f"{type(e).__name__}: {e}"
+    finally:
+        job["finished"] = time.time()
+        upload.unlink(missing_ok=True)
+        _prune_jobs()
+
+
+def _prune_jobs():
+    with _lock:
+        done = sorted((j for j in _jobs.values() if j["status"] in ("done", "error")),
+                      key=lambda j: j["created"])
+        for j in done[:-KEEP_JOBS]:
+            shutil.rmtree(JOBS_DIR / j["id"], ignore_errors=True)
+            _jobs.pop(j["id"], None)
+
+
+def _job_or_404(job_id: str) -> dict:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id) or job_id not in _jobs:
+        raise HTTPException(404, "Unknown job")
+    return _jobs[job_id]
+
+
+@app.get("/api/hangar")
+def hangar_mesh():
+    """The environment model shown in the viewer (the same STL the robots localize against)."""
+    p = _hangar_path()
+    if not hasattr(hangar_mesh, "_cache") or hangar_mesh._cache[0] != p:
+        hangar_mesh._cache = (p, _mesh_payload(trimesh.load(str(p), force="mesh")))
+    return hangar_mesh._cache[1]
+
+
+@app.post("/api/missions")
+def start_mission(file: UploadFile = File(...), units: str = Form("m")):
+    if units not in ss.UNIT_TO_M:
+        raise HTTPException(400, f"units must be one of {list(ss.UNIT_TO_M)}")
+    if not (file.filename or "").lower().endswith(".stl"):
+        raise HTTPException(400, "Please upload an .stl file")
+    data = file.file.read(MAX_MISSION_UPLOAD + 1)
+    if len(data) > MAX_MISSION_UPLOAD:
+        raise HTTPException(413, f"File too large (max {MAX_MISSION_UPLOAD // 2**20} MB)")
+    _hangar_path()                                # fail early if the hangar is missing
+    with _lock:
+        waiting = sum(j["status"] in ("queued", "running") for j in _jobs.values())
+        if waiting > MAX_QUEUE:
+            raise HTTPException(429, "Server is busy; please try again in a few minutes")
+        job_id = uuid.uuid4().hex
+        _jobs[job_id] = dict(id=job_id, status="queued", created=time.time(), progress={},
+                             filename=file.filename)
+    (JOBS_DIR / job_id).mkdir(parents=True, exist_ok=True)
+    upload = JOBS_DIR / job_id / "upload.stl"
+    upload.write_bytes(data)
+    _pool.submit(_run_job, job_id, upload, units)
+    return {"job_id": job_id}
+
+
+@app.get("/api/missions/{job_id}")
+def mission_status(job_id: str):
+    j = _job_or_404(job_id)
+    ahead = sum(1 for o in _jobs.values()
+                if o["status"] == "queued" and o["created"] < j["created"])
+    return {"status": j["status"], "progress": j["progress"], "error": j.get("error"),
+            "queue_position": ahead if j["status"] == "queued" else 0,
+            "elapsed_s": (j.get("finished") or time.time()) - j.get("started", time.time())}
+
+
+@app.get("/api/missions/{job_id}/result")
+def mission_result(job_id: str):
+    j = _job_or_404(job_id)
+    if j["status"] != "done":
+        raise HTTPException(409, f"Job is {j['status']}")
+    out = JOBS_DIR / job_id
+    summary = json.loads((out / "summary.json").read_text())
+    log = json.loads((out / "run_log.json").read_text())
+
+    pcd = o3d.io.read_point_cloud(str(out / "pointcloud.ply"))
+    pts = np.asarray(pcd.points)
+    n_total = len(pts)
+    if n_total > MAX_RESULT_POINTS:
+        pts = pts[np.random.default_rng(0).choice(n_total, MAX_RESULT_POINTS, replace=False)]
+
+    # platform paths from the executed moves (physical path, for display)
+    paths: dict[str, list] = {}
+    for ev in log["events"]:
+        if ev["type"] == "move":
+            lst = paths.setdefault(ev["platform"], [])
+            if not lst:
+                lst.append([round(v, 3) for v in ev["from_"][:3]])
+            lst.append([round(v, 3) for v in ev["to"][:3]])
+    obj = trimesh.load(str(out / "object_placed.stl"), force="mesh")
+    return {
+        "summary": summary,
+        "n_points_total": n_total,
+        "points": _b64(pts, np.float32),
+        "n_points_shown": int(len(pts)),
+        "paths": paths,
+        "collisions": log["collisions"],
+        "object_overlay": _mesh_payload(obj),
+        "scans": {"total": len(log["scans"]),
+                  "localized": sum(s["localized"] for s in log["scans"])},
     }
 
 

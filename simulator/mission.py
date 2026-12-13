@@ -65,8 +65,12 @@ def _j(o):
 
 
 def run(hangar_path, object_path, system_path, out_dir, object_units="m",
-        object_xy=(0.0, 0.0), object_yaw_deg=0.0, seed=0, max_views=None, verbose=True):
+        object_xy=(0.0, 0.0), object_yaw_deg=0.0, seed=0, max_views=None, verbose=True,
+        progress=None):
+    """progress: optional callback receiving small status dicts (used by the web app)."""
     t0 = time.time()
+    progress = progress or (lambda d: None)
+    progress(dict(stage="loading meshes"))
     cfg, models, warnings = load_system(system_path)
     params = dict(cfg["autonomy"])
     if max_views:
@@ -76,7 +80,9 @@ def run(hangar_path, object_path, system_path, out_dir, object_units="m",
                              object_xy, object_yaw_deg)
 
     world = World(hangar, obj_world, models, seed=seed)
+    progress(dict(stage="building hangar map"))
     sysm = AutonomousSystem(hangar, models, params, seed=seed)
+    progress(dict(stage="scanning", views=0, max_views=params["max_views"]))
     log = lambda *a: print(*a, flush=True) if verbose else None
 
     for pid in models:                                # bootstrap scan at each home pose
@@ -98,6 +104,9 @@ def run(hangar_path, object_path, system_path, out_dir, object_units="m",
         views += 1
         pid = choice["pid"]                           # evaluation only: pose-estimate error
         pose_err.append(float(np.linalg.norm(sysm.est[pid][:3] - world.debug_true_state(pid)[:3])))
+        progress(dict(stage="scanning", views=views, max_views=params["max_views"],
+                      phase=choice["phase"], object_points=int(len(sysm.obj.points())),
+                      collisions=len(world.collisions), mission_time_s=world.time))
         log(f"view {views:3d} {pid:9s} phase={choice['phase']:7s} frontier={choice['frontier']:6d} "
             f"obj_pts={len(sysm.obj.points()):7d} t={world.time/60:6.1f}min "
             f"collisions={len(world.collisions)} pose_err={pose_err[-1]:.2f}m")
@@ -105,15 +114,16 @@ def run(hangar_path, object_path, system_path, out_dir, object_units="m",
         sysm.stop_reason = "max views"
 
     # ---------------------------------------------------------- outputs
+    progress(dict(stage="evaluating"))
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     pts = sysm.obj.points()
     o3d.io.write_point_cloud(str(out / "pointcloud.ply"), sysm.obj.pcd)
+    obj_world.export(out / "object_placed.stl")       # for the viewer's ground-truth overlay
 
     # evaluation against ground truth (NOT used by the system)
     metrics = ss.basic_metrics(obj_world, pts, coverage_tol_m=0.2) if len(pts) else {}
     if len(pts):
-        d = ss.o3d.t.geometry.RaycastingScene()
         from .geom import distance, make_scene
         dd = distance(make_scene(obj_world), pts)
         metrics["clutter_fraction_gt_0.3m"] = float((dd > 0.3).mean())
