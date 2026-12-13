@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 *.ply
 .pytest_cache/
+.cache/
 runs/
 assets/
 .DS_Store
