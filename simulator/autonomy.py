@@ -667,10 +667,12 @@ class AutonomousSystem:
             F = F[self.rng.choice(len(F), self.p["max_frontier_eval"], replace=False)]
         Fc = g.lo + (F + 0.5) * g.res
         best = None
-        self.funnel = dict(sampled=0, free_and_clear=0, state_safe=0, path_ok=0, in_fov=0, visible=0)
+        self.funnel = {}                                  # per platform: how many candidates survive each filter
         for pid, m in self.models.items():
             if pid in self.inactive:
                 continue
+            fn = self.funnel[pid] = dict(sampled=0, free_and_clear=0, state_safe=0, path_ok=0,
+                                         in_fov=0, visible=0)
             R = max(s["cfg"].max_m for s in m.sensors)
             K = self.p["n_samples"]
             f = Fc[self.rng.integers(len(Fc), size=K)]
@@ -679,8 +681,8 @@ class AutonomousSystem:
             P = f + u * (self.rng.uniform(0.2, 0.85, size=(K, 1)) * R)
             P = np.array([m.project(p) for p in P])
             keep = (g.get(P) == FREE) & (g.clear_at(P) >= self.p["safety_margin_m"] + m.body["radius_m"])
-            self.funnel["sampled"] += K
-            self.funnel["free_and_clear"] += int(keep.sum())
+            fn["sampled"] += K
+            fn["free_and_clear"] += int(keep.sum())
             P, f = P[keep][: self.p["n_eval"]], f[keep][: self.p["n_eval"]]
             for p, tgt in zip(P, f):
                 dz = tgt[2] - p[2]
@@ -693,11 +695,12 @@ class AutonomousSystem:
                     pred = self.cov[pid] + self._process_noise(
                         pid, float(np.linalg.norm(s[:3] - self.est[pid][:3])), wrap(s[3] - self.est[pid][3]))
                     if self._point_sigma(pred, 15.0) > self.p.get("max_map_sigma_m", 0.15):
+                        fn["rejected_uncertain_pose"] = fn.get("rejected_uncertain_pose", 0) + 1
                         continue
-                self.funnel["state_safe"] += 1
+                fn["state_safe"] += 1
                 if not self._path_ok(m, self.est[pid], s):
                     continue
-                self.funnel["path_ok"] += 1
+                fn["path_ok"] += 1
                 seen = np.zeros(len(Fc), bool)
                 for i, sn in enumerate(m.sensors):
                     T = m.sensor_T(s, i)
@@ -705,13 +708,13 @@ class AutonomousSystem:
                     seen |= _in_fov(sn["cfg"], loc)
                 if not seen.any():
                     continue
-                self.funnel["in_fov"] += 1
+                fn["in_fov"] += 1
                 vis = np.flatnonzero(seen)
                 vis = vis[~g.blocked_line(s[:3], Fc[vis])]
                 gain = len(vis) / len(Fc)
                 if len(vis) < self.p["min_gain_voxels"]:
                     continue
-                self.funnel["visible"] += 1
+                fn["visible"] += 1
                 cost = m.travel_time(self.est[pid], s) + sum(x["scan_time_s"] for x in m.sensors)
                 score = gain / cost
                 if best is None or score > best["score"]:
