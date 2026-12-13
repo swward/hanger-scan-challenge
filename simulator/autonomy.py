@@ -464,6 +464,8 @@ class AutonomousSystem:
         self.phase = "search"
         self._step_new = 0
         self.new_obj_hist: list[int] = []
+        self.new_pts_hist: list[int] = []
+        self.tried = np.zeros(self.grid.shape, np.int16)      # times a view aimed at this voxel for densification
 
     # ------------------------------------------------------------ perception
     @staticmethod
@@ -656,34 +658,81 @@ class AutonomousSystem:
             self.phase = "search"
         return np.argwhere(fr & roi)
 
-    def select_view(self):
+    # ---- density-aware planning ------------------------------------------------------------
+    @staticmethod
+    def _ang_res(cfg):
+        """Coarsest angular step of a sensor (rad): sets how sparse its points are at range."""
+        if cfg.type == "scanning":
+            s = cfg.raw["scanning"]
+            return float(np.deg2rad(max(s["azimuth_res_deg"], s["elevation_res_deg"])))
+        d = cfg.raw["depth_camera"]
+        return float(max(np.deg2rad(d["hfov_deg"]) / d["width_px"], np.deg2rad(d["vfov_deg"]) / d["height_px"]))
+
+    def _dens_targets(self):
+        """Object voxels whose surface is still thinly sampled -> (voxel indices, need in 0..1).
+        'need' falls as points accumulate, and decays for voxels we have already tried to improve
+        (a voxel clipped by a corner may never reach the target density)."""
         g = self.grid
+        occ = np.argwhere(g.s == OBJ)
+        if len(occ) < self.p["min_obj_voxels"]:
+            return occ[:0], np.zeros(0)
+        P = np.asarray(self.obj.pcd.points)
+        ii = g.to_idx(P)
+        ii = ii[g.valid(ii)]
+        cnt = np.zeros(g.shape, np.int32)
+        np.add.at(cnt, tuple(ii.T), 1)
+        n_target = max(2.0, 0.5 * (g.res / self.p["target_spacing_m"]) ** 2)
+        need = np.clip(1.0 - cnt[tuple(occ.T)] / n_target, 0.0, 1.0)
+        need = need * 0.6 ** self.tried[tuple(occ.T)]
+        keep = need > 0.2
+        return occ[keep], need[keep]
+
+    def select_view(self):
+        g, P_ = self.grid, self.p
+        dens_on = P_.get("density_planner", True)
         F = self._frontier()
         self.frontier_hist.append(len(F))
-        if len(F) == 0:
-            self.stop_reason = "no frontier left"
+        Di, Dneed = self._dens_targets() if dens_on and self.phase == "inspect" else (np.zeros((0, 3), int), np.zeros(0))
+        if len(F) == 0 and len(Di) == 0:
+            self.stop_reason = "no frontier left" if not dens_on else "no frontier left and surface sampled"
             return None
-        if len(F) > self.p["max_frontier_eval"]:
-            F = F[self.rng.choice(len(F), self.p["max_frontier_eval"], replace=False)]
+        cap = P_["max_frontier_eval"]
+        if len(F) > cap:
+            F = F[self.rng.choice(len(F), cap, replace=False)]
+        if len(Di) > cap:
+            k = self.rng.choice(len(Di), cap, replace=False)
+            Di, Dneed = Di[k], Dneed[k]
         Fc = g.lo + (F + 0.5) * g.res
+        Dc = g.lo + (Di + 0.5) * g.res
+        Tc = np.concatenate([Fc, Dc])                              # everything a view could be worth seeing
+        val = np.concatenate([np.full(len(Fc), 1.0 / max(len(Fc), 1)),
+                              P_.get("densify_weight", 1.0) * Dneed / max(Dneed.sum(), 1e-9)])
         best = None
         self.funnel = {}                                  # per platform: how many candidates survive each filter
+        spacing = P_.get("target_spacing_m", 0.12)
         for pid, m in self.models.items():
             if pid in self.inactive:
                 continue
             fn = self.funnel[pid] = dict(sampled=0, free_and_clear=0, state_safe=0, path_ok=0,
                                          in_fov=0, visible=0)
+            ang = [self._ang_res(sn["cfg"]) for sn in m.sensors]
             R = max(s["cfg"].max_m for s in m.sensors)
-            K = self.p["n_samples"]
-            f = Fc[self.rng.integers(len(Fc), size=K)]
+            K = P_["n_samples"]
+            f = Tc[self.rng.integers(len(Tc), size=K)]
             u = self.rng.normal(size=(K, 3))
             u /= np.linalg.norm(u, axis=1, keepdims=True)
-            P = f + u * (self.rng.uniform(0.2, 0.85, size=(K, 1)) * R)
+            rr = self.rng.uniform(0.2, 0.85, size=(K, 1)) * R
+            if dens_on:                                    # most candidates close enough to sample densely
+                r_dense = min(0.85 * R, spacing / min(ang))
+                lo = max(1.5 * min(s["cfg"].min_m for s in m.sensors), 0.25 * r_dense)
+                near = self.rng.random((K, 1)) < P_.get("near_sample_frac", 0.7)
+                rr = np.where(near, self.rng.uniform(lo, max(r_dense, lo * 1.01), size=(K, 1)), rr)
+            P = f + u * rr
             P = np.array([m.project(p) for p in P])
-            keep = (g.get(P) == FREE) & (g.clear_at(P) >= self.p["safety_margin_m"] + m.body["radius_m"])
+            keep = (g.get(P) == FREE) & (g.clear_at(P) >= P_["safety_margin_m"] + m.body["radius_m"])
             fn["sampled"] += K
             fn["free_and_clear"] += int(keep.sum())
-            P, f = P[keep][: self.p["n_eval"]], f[keep][: self.p["n_eval"]]
+            P, f = P[keep][: P_["n_eval"]], f[keep][: P_["n_eval"]]
             for p, tgt in zip(P, f):
                 dz = tgt[2] - p[2]
                 tilt = float(np.clip(np.arctan2(dz, np.linalg.norm(tgt[:2] - p[:2]) + 1e-6),
@@ -694,32 +743,39 @@ class AutonomousSystem:
                 if not self.fixable[pid]:
                     pred = self.cov[pid] + self._process_noise(
                         pid, float(np.linalg.norm(s[:3] - self.est[pid][:3])), wrap(s[3] - self.est[pid][3]))
-                    if self._point_sigma(pred, 15.0) > self.p.get("max_map_sigma_m", 0.15):
+                    if self._point_sigma(pred, 15.0) > P_.get("max_map_sigma_m", 0.15):
                         fn["rejected_uncertain_pose"] = fn.get("rejected_uncertain_pose", 0) + 1
                         continue
                 fn["state_safe"] += 1
                 if not self._path_ok(m, self.est[pid], s):
                     continue
                 fn["path_ok"] += 1
-                seen = np.zeros(len(Fc), bool)
+                seen = np.zeros(len(Tc), bool)
+                qual = np.zeros(len(Tc))                      # point-density factor of the best sensor, 0..1
                 for i, sn in enumerate(m.sensors):
                     T = m.sensor_T(s, i)
-                    loc = (Fc - T[:3, 3]) @ T[:3, :3]
-                    seen |= _in_fov(sn["cfg"], loc)
+                    loc = (Tc - T[:3, 3]) @ T[:3, :3]
+                    vis_i = _in_fov(sn["cfg"], loc)
+                    if dens_on:
+                        q = np.clip(spacing / (ang[i] * np.maximum(np.linalg.norm(loc, axis=1), 1e-6)), 0.05, 1.0)
+                        qual = np.maximum(qual, np.where(vis_i, q, 0.0))
+                    seen |= vis_i
                 if not seen.any():
                     continue
                 fn["in_fov"] += 1
                 vis = np.flatnonzero(seen)
-                vis = vis[~g.blocked_line(s[:3], Fc[vis])]
-                gain = len(vis) / len(Fc)
-                if len(vis) < self.p["min_gain_voxels"]:
+                vis = vis[~g.blocked_line(s[:3], Tc[vis])]
+                if len(vis) < P_["min_gain_voxels"]:
                     continue
                 fn["visible"] += 1
+                gain = float((val[vis] * (qual[vis] if dens_on else 1.0)).sum())
                 cost = m.travel_time(self.est[pid], s) + sum(x["scan_time_s"] for x in m.sensors)
                 score = gain / cost
                 if best is None or score > best["score"]:
+                    dv = vis[vis >= len(Fc)] - len(Fc)
                     best = dict(pid=pid, state=s, gain=gain, score=score, phase=self.phase,
-                                frontier=int(len(F)))
+                                frontier=int(len(F)), dens_voxels=Di[dv] if len(Di) else None,
+                                n_dens=int(len(Di)))
         if best is None:
             self.stop_reason = "no reachable view with information gain " + str(self.funnel)
         return best
@@ -740,8 +796,13 @@ class AutonomousSystem:
             d /= (np.linalg.norm(d) + 1e-9)
             self.grid.mark_obj((self.est[pid][:3] + d * (self.models[pid].body["radius_m"] + 0.3))[None])
         self._step_new = 0
+        n0 = len(self.obj.pcd.points)
         self.scan_here(world, pid)
         self.new_obj_hist.append(self._step_new)
+        self.new_pts_hist.append(len(self.obj.pcd.points) - n0)
+        dv = choice.get("dens_voxels")
+        if dv is not None and len(dv):
+            self.tried[tuple(dv.T)] += 1
         self.decisions.append(dict(t=world.time, platform=pid, ok=res.ok, reason=res.reason,
                                    gain=choice["gain"], phase=choice["phase"],
                                    frontier=choice["frontier"]))
@@ -760,8 +821,10 @@ class AutonomousSystem:
 
     def converged(self, window=8, tol=0.01):
         """Stop when the last `window` views added < tol of all object voxels seen."""
-        h = self.new_obj_hist
-        total = int((self.grid.s == OBJ).sum())
+        if self.p.get("density_planner", True):          # judge progress by points gained, not just new voxels
+            h, total = self.new_pts_hist, len(self.obj.pcd.points)
+        else:
+            h, total = self.new_obj_hist, int((self.grid.s == OBJ).sum())
         if len(h) < window or self.phase != "inspect" or total == 0:
             return False
         return sum(h[-window:]) < tol * total

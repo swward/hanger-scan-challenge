@@ -1,0 +1,15 @@
+# keep the image small and free of local state
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.cache
+runs
+.git
+.gitignore
+.vscode
+# test objects are for local benchmarking; the site takes uploads. Keep only the hangar and viewer models.
+assets/*.stl
+!assets/hangar.stl
+!assets/hangar_standin.stl

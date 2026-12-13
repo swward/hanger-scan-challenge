@@ -373,6 +373,14 @@ def dev_page():
     return FileResponse(STATIC_DIR / "dev.html")
 
 
+@app.get("/healthz")
+def healthz():
+    """For hosting platforms and for you: the server is up and a hangar file is present."""
+    with _lock:
+        waiting = sum(j["status"] in ("queued", "running") for j in _jobs.values())
+    return {"ok": True, "hangar": _hangar_path().name, "dev_mode": DEV_MODE, "jobs_waiting": waiting}
+
+
 MODELS_DIR = ROOT / "assets" / "models"
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/models", StaticFiles(directory=str(MODELS_DIR)), name="models")   # viewer models (rule 16)

@@ -54,3 +54,13 @@ def test_dev_endpoints_locked_unless_dev_mode(monkeypatch, tmp_path):
     assert r.status_code == 200 and r.json()["final_filter"] == "persist"
     assert c.get("/api/settings/final").json()["final_filter"] == "persist"
     assert c.get("/dev.html").status_code == 200
+
+
+def test_healthz_and_dev_page_locked_when_not_dev(monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "DEV_MODE", False)
+    c = TestClient(m.app)
+    r = c.get("/healthz")
+    assert r.status_code == 200 and r.json()["ok"] and r.json()["dev_mode"] is False
+    assert c.get("/dev.html").status_code == 403
+    assert c.put("/api/settings/final", json={"final_filter": "raw"}).status_code == 403   # cannot change settings

@@ -44,6 +44,10 @@ AUTONOMY_KEYS = {
     "n_samples": (600, 20, 20_000, True),
     "n_eval": (30, 1, 1_000, True),
     "min_gain_voxels": (3, 1, 1_000, True),
+    "density_planner": (True, None, None, False),   # density-aware view scoring + densify phase (False = legacy frontier-only)
+    "target_spacing_m": (0.12, 0.02, 1.0, False),   # desired point spacing on the object surface
+    "densify_weight": (1.0, 0.0, 10.0, False),
+    "near_sample_frac": (0.7, 0.0, 1.0, False),     # share of candidate views sampled within dense-scan range
     "max_views": (150, 1, 5_000, True),
     "time_limit_s": (28800, 60, 1_000_000, True),
 }
