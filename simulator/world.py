@@ -32,6 +32,7 @@ class MoveResult:
     duration: float
     collision: dict | None = None   # what the robot's contact sensor reports
     reason: str = ""
+    tilt_reading: float | None = None   # absolute tilt-encoder reading (noisy, does not drift)
 
 
 class World:
@@ -102,6 +103,7 @@ class World:
         self._advance(pid, dur, moving=True)
         true_delta = s_prev - s0
         odo = m.odo_noise(true_delta, self._rng)
+        tilt_reading = float(s_prev[4] + self._rng.normal() * np.deg2rad(m.odo.get("tilt_sigma_deg", 0.05)))
 
         self.events.append(dict(t=self.time, type="move", platform=pid, ok=hit is None,
                                 duration=dur, from_=s0.tolist(), to=s_prev.tolist()))
@@ -111,8 +113,8 @@ class World:
                        state=s_prev.tolist(), commanded_target=s1.tolist())
             self.collisions.append(rec)
             return MoveResult(False, odo, dur, collision=dict(with_=hit["with"]),
-                              reason=f"collision with {hit['with']}")
-        return MoveResult(True, odo, dur)
+                              reason=f"collision with {hit['with']}", tilt_reading=tilt_reading)
+        return MoveResult(True, odo, dur, tilt_reading=tilt_reading)
 
     def charge(self, pid) -> bool:
         m = self.models[pid]

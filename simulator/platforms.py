@@ -140,7 +140,7 @@ class PlatformModel:
         if self.kind == "rover":
             d[2] = 0.0
         d[3] += rng.normal() * yaw_sig
-        d[4] += rng.normal() * np.deg2rad(o.get("tilt_sigma_deg", 0.05))
+        # tilt is read from an absolute encoder (see World.move), so it is not integrated here
         return d
 
     def sensor_power_w(self):

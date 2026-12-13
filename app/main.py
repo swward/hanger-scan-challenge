@@ -137,7 +137,7 @@ def simulate(
 # Autonomous mission jobs (hangar + uploaded object -> stitched point cloud)
 # ======================================================================== #
 JOBS_DIR = ROOT / "runs" / "jobs"
-SYSTEM_YAML = Path(os.environ.get("SYSTEM_YAML", ROOT / "systems" / "example_system.yaml"))
+SYSTEM_YAML = os.environ.get("SYSTEM_YAML")      # optional hard override; normally the "system" setting decides
 MISSION_MAX_VIEWS = int(os.environ["MISSION_MAX_VIEWS"]) if os.environ.get("MISSION_MAX_VIEWS") else None
 MAX_MISSION_UPLOAD = 50 * 1024 * 1024
 MAX_MISSION_FACES = 1_000_000
@@ -179,7 +179,7 @@ def _run_job(job_id: str, upload: Path, units: str, settings: dict | None):
         if len(m.faces) > MAX_MISSION_FACES:
             raise ValueError(f"Mesh has {len(m.faces)} faces (max {MAX_MISSION_FACES})")
         from simulator.mission import run
-        run(str(_hangar_path()), str(upload), str(SYSTEM_YAML), str(out), object_units=units,
+        run(str(_hangar_path()), str(upload), SYSTEM_YAML, str(out), object_units=units,
             max_views=MISSION_MAX_VIEWS, verbose=False, progress=progress,
             settings=settings, compare_filters=settings is not None)
         job["status"] = "done"
@@ -321,7 +321,22 @@ def settings_active():
 @app.get("/api/settings/schema")
 def settings_schema():
     _require_dev()
-    return cfgmod.SCHEMA
+    return cfgmod.schema()
+
+
+@app.get("/api/systems/{name}/check")
+def system_check(name: str):
+    """Validation report for one system file (dev page shows it under the selector)."""
+    _require_dev()
+    if name not in cfgmod.list_systems():
+        raise HTTPException(404, "Unknown system")
+    from simulator.validate import check_system
+    rep, cfg = check_system(cfgmod.SYSTEMS_DIR / f"{name}.yaml")
+    plats = []
+    for p in (cfg or {}).get("platforms", []) if rep.ok else []:
+        plats.append(dict(id=p["id"], kind=p["kind"], sensors=[s["sensor"] for s in p["sensors"]],
+                          battery=bool(p.get("battery")), placeholder=bool(p.get("placeholder"))))
+    return dict(ok=rep.ok, errors=rep.errors, warnings=rep.warnings, platforms=plats)
 
 
 @app.get("/api/settings/final")

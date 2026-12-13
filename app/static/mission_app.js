@@ -183,7 +183,26 @@ function renderSettings() {
              (s.type === "bool" ? "" : input) + `<div class="help">${s.help}</div></div>`;
     }).join("")).join("");
   $("settingsForm").querySelectorAll("[data-key]").forEach(el => el.addEventListener("input", markChanged));
+  const sysSel = $("settingsForm").querySelector('[data-key="system"]');
+  if (sysSel) sysSel.addEventListener("change", checkSystem);
   markChanged();
+  checkSystem();
+}
+
+async function checkSystem() {
+  const el = $("systemReport"), sel = $("settingsForm").querySelector('[data-key="system"]');
+  if (!el || !sel) return;
+  try {
+    const r = await fetch(`/api/systems/${encodeURIComponent(sel.value)}/check`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || "check failed");
+    const plats = d.platforms.map(p => `${p.id} (${p.kind}; ${p.sensors.join(", ")}${p.battery ? "; battery" : ""})`).join(" \u00b7 ");
+    el.innerHTML =
+      `<div class="${d.ok ? "ok" : "bad"}" style="font-size:12px;margin-top:6px">${d.ok ? "\u2713 Config valid" : "\u2717 Config has errors \u2014 runs will fail"}</div>` +
+      (plats ? `<div class="help" style="font-size:11px;color:var(--muted)">${plats}</div>` : "") +
+      (d.errors.length ? `<ul class="list bad">${d.errors.map(e => `<li>${e}</li>`).join("")}</ul>` : "") +
+      (d.warnings.length ? `<details><summary class="warn" style="font-size:12px;cursor:pointer">${d.warnings.length} warning(s)</summary><ul class="list">${d.warnings.map(e => `<li>${e}</li>`).join("")}</ul></details>` : "");
+  } catch (e) { el.textContent = e.message; }
 }
 
 function readSettings() {

@@ -10,6 +10,10 @@ only moves through space the sensors have actually observed to be free.
 """
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+from typing import NamedTuple
+
 import numpy as np
 import open3d as o3d
 import trimesh
@@ -117,32 +121,163 @@ class Grid:
 # =========================================================================== #
 # Localization against the known hangar
 # =========================================================================== #
+class Reg(NamedTuple):
+    T: np.ndarray        # world-frame correction
+    fitness: float
+    rmse: float
+    dof: int             # directions where the data beats the prior by >10x
+    cov: np.ndarray      # posterior covariance of [yaw (rad), x, y, z (m)]
+
+
+def _fibonacci_sphere(n):
+    i = np.arange(n) + 0.5
+    phi, th = np.arccos(1 - 2 * i / n), np.pi * (1 + 5 ** 0.5) * i
+    return np.stack([np.cos(th) * np.sin(phi), np.sin(th) * np.sin(phi), np.cos(phi)], 1)
+
+
+CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
+
+
 class HangarLocalizer:
-    def __init__(self, hangar_mesh: trimesh.Trimesh, voxel=0.3, seed=0):
-        pts, fi = hangar_mesh.sample(200_000, return_index=True)
-        pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(pts))
-        pcd.normals = o3d.utility.Vector3dVector(hangar_mesh.face_normals[fi])
-        self.target = pcd.voxel_down_sample(voxel)
+    """Registers scans to the known hangar STL.
 
-    def refine(self, P, schedule=((1.5, 8), (0.6, 8), (0.25, 10)), min_eig=0.05):
-        """Correction dT (world frame) so that scan points P best match the hangar.
+    The reference cloud contains only surfaces visible from INSIDE the hangar. Sampling
+    the whole mesh is wrong: a 0.5 m wall has an invisible outer face, and a scan of the
+    inner face can lock onto it, giving a convincing alignment that is 0.5 m off.
+    """
 
-        Constrained point-to-plane ICP over 4 DOF (x, y, z, yaw): roll and pitch are known
-        from the platform's tilt encoder / IMU, so they are not estimated. Each Gauss-Newton
-        step uses a truncated pseudo-inverse: directions the scan does not constrain (e.g.
-        sliding along a flat wall) get zero correction instead of drifting.
-        Returns (dT, fitness, rmse, n_constrained_dofs).
-        """
+    def __init__(self, hangar_mesh: trimesh.Trimesh, voxel=0.25, use_cache=True):
+        self.mesh, self.voxel = hangar_mesh, voxel
+        self.target = self._visible_target(hangar_mesh, voxel, use_cache)
+        self._target_full = None
+
+    # ---- reference clouds
+    @staticmethod
+    def _build_visible(mesh, voxel, n_dirs=6000):
+        scene = make_scene(mesh)
+        lo, hi = mesh.bounds
+        V = np.array(np.meshgrid(np.linspace(lo[0] + 3, hi[0] - 3, 9), np.linspace(lo[1] + 3, hi[1] - 3, 9),
+                                 np.linspace(1.5, min(hi[2] - 2.5, 24.0), 7), indexing="ij")).reshape(3, -1).T
+        V = V[distance(scene, V) > 0.8]
+        axes = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float)
+        rays = np.concatenate([np.repeat(V, 6, 0), np.tile(axes, (len(V), 1))], 1)
+        t = scene.cast_rays(o3d.core.Tensor(rays.astype(np.float32)))["t_hit"].numpy()
+        V = V[np.isfinite(t).reshape(-1, 6).all(1)]            # keep viewpoints enclosed by the hangar
+        dirs = _fibonacci_sphere(n_dirs)
+        pts, nrm = [], []
+        for v in V:
+            ans = scene.cast_rays(o3d.core.Tensor(
+                np.concatenate([np.broadcast_to(v, dirs.shape), dirs], 1).astype(np.float32)))
+            th, n = ans["t_hit"].numpy(), ans["primitive_normals"].numpy()
+            ok = np.isfinite(th)
+            n = n[ok]
+            n[(n * dirs[ok]).sum(1) > 0] *= -1                    # orient toward the viewpoint
+            pts.append(v + dirs[ok] * th[ok, None])
+            nrm.append(n)
+        pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(np.concatenate(pts)))
+        pcd.normals = o3d.utility.Vector3dVector(np.concatenate(nrm))
+        pcd = pcd.voxel_down_sample(voxel)
+        nn = np.asarray(pcd.normals)
+        pcd.normals = o3d.utility.Vector3dVector(nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-9))
+        return pcd
+
+    def _visible_target(self, mesh, voxel, use_cache):
+        key = hashlib.sha1(np.ascontiguousarray(mesh.vertices, np.float32).tobytes()
+                           + np.ascontiguousarray(mesh.faces, np.int32).tobytes()
+                           + f"v2-{voxel}".encode()).hexdigest()[:16]
+        f = CACHE_DIR / f"hangar_target_{key}.npz"
+        if use_cache and f.exists():
+            d = np.load(f)
+            pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(d["p"]))
+            pcd.normals = o3d.utility.Vector3dVector(d["n"])
+            return pcd
+        pcd = self._build_visible(mesh, voxel)
+        if use_cache:
+            CACHE_DIR.mkdir(exist_ok=True)
+            np.savez_compressed(f, p=np.asarray(pcd.points), n=np.asarray(pcd.normals))
+        return pcd
+
+    @property
+    def target_full(self):
+        """Old-style reference: every mesh face, including invisible ones (benchmark only)."""
+        if self._target_full is None:
+            pts, fi = self.mesh.sample(200_000, return_index=True)
+            pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(pts))
+            pcd.normals = o3d.utility.Vector3dVector(self.mesh.face_normals[fi])
+            self._target_full = pcd.voxel_down_sample(0.3)
+        return self._target_full
+
+    @staticmethod
+    def _prep(P):
         src = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(P)).voxel_down_sample(0.3)
         if len(src.points) > 15000:      # seeded subsample so runs are reproducible
             src = src.select_by_index(np.random.default_rng(0).choice(len(src.points), 15000, replace=False))
+        return src
+
+    # ---- registration
+    def refine(self, P, origin, prior_cov, target=None, sigma_r=0.08):
+        """MAP estimate of the pose correction (yaw, x, y, z about the sensor origin).
+
+        Minimises robustly-weighted point-to-plane residuals plus a Gaussian prior
+        (`prior_cov`, 4x4 over [yaw rad, x, y, z m]) describing how uncertain the current
+        pose is. Directions the scan does not constrain stay at the prior mean instead of
+        sliding, the correspondence radius follows the prior, and the returned posterior
+        covariance can seed the next registration.  `target` defaults to the hangar.
+        """
+        tgt = self.target if target is None else target
+        src = self._prep(P)
         sp = np.asarray(src.points)
-        tp, tn = np.asarray(self.target.points), np.asarray(self.target.normals)
-        T = np.eye(4)
-        r, dof = None, 0
+        tp, tn = np.asarray(tgt.points), np.asarray(tgt.normals)
+        o = np.asarray(origin, float)
+        L = max(float(np.sqrt(((sp - o) ** 2).sum(1).mean())), 1.0)       # lever arm for yaw
+        D = np.diag([L, 1.0, 1.0, 1.0])
+        prior_s = D @ prior_cov @ D                                       # params [yaw*L, x, y, z]
+        Lam = np.linalg.inv(prior_s)
+        sig_t = float(np.sqrt(np.max(np.diag(prior_cov)[1:])))
+        d0 = float(np.clip(3 * sig_t + 0.25, 0.5, 2.0))
+        schedule = [(d0, 6), (max(0.4 * d0, 0.35), 6), (0.25, 8)]
+        T, H = np.eye(4), np.zeros((4, 4))
         for dist, iters in schedule:
             for _ in range(iters):
-                r = o3d.pipelines.registration.evaluate_registration(src, self.target, dist, T)
+                r = o3d.pipelines.registration.evaluate_registration(src, tgt, dist, T)
+                corr = np.asarray(r.correspondence_set)
+                if len(corr) < 50:
+                    return Reg(np.eye(4), float(r.fitness), float(r.inlier_rmse), 0, prior_cov)
+                p = sp[corr[:, 0]] @ T[:3, :3].T + T[:3, 3]
+                q, n = tp[corr[:, 1]], tn[corr[:, 1]]
+                res = np.einsum("ij,ij->i", p - q, n)
+                c = 3.0 * max(sigma_r, 1.4826 * np.median(np.abs(res)))      # Tukey cut-off
+                w = np.where(np.abs(res) < c, (1 - (res / c) ** 2) ** 2, 0.0)
+                J = np.hstack([np.cross(p - o, n)[:, 2:3] / L, n])
+                Jw = J * w[:, None]
+                H = Jw.T @ J / sigma_r ** 2
+                g = Jw.T @ res / sigma_r ** 2
+                x = np.concatenate([[np.arctan2(T[1, 0], T[0, 0]) * L], T[:3, :3] @ o + T[:3, 3] - o])
+                dx = -np.linalg.solve(H + Lam, g + Lam @ x)
+                Rz = rz(dx[0] / L)
+                dT = np.eye(4)
+                dT[:3, :3] = Rz
+                dT[:3, 3] = o - Rz @ o + dx[1:]
+                T = dT @ T
+                if np.linalg.norm(dx[1:]) < 1e-3 and abs(dx[0] / L) < 1e-4:
+                    break
+        r = o3d.pipelines.registration.evaluate_registration(src, tgt, schedule[-1][0], T)
+        post_s = np.linalg.inv(H + Lam)
+        cov = np.linalg.inv(D) @ post_s @ np.linalg.inv(D)
+        Lc = np.linalg.cholesky(prior_s)
+        dof = int((np.linalg.eigvalsh(Lc.T @ H @ Lc) > 10).sum())
+        return Reg(T, float(r.fitness), float(r.inlier_rmse), dof, 0.5 * (cov + cov.T))
+
+    def refine_legacy(self, P, schedule=((1.5, 8), (0.6, 8), (0.25, 10)), min_eig=0.05):
+        """Previous solver (full-mesh reference, truncated pseudo-inverse); kept for the benchmark."""
+        src = self._prep(P)
+        sp = np.asarray(src.points)
+        tgt = self.target_full
+        tp, tn = np.asarray(tgt.points), np.asarray(tgt.normals)
+        T, dof = np.eye(4), 0
+        for dist, iters in schedule:
+            for _ in range(iters):
+                r = o3d.pipelines.registration.evaluate_registration(src, tgt, dist, T)
                 corr = np.asarray(r.correspondence_set)
                 if len(corr) < 50:
                     return np.eye(4), float(r.fitness), float(r.inlier_rmse), 0
@@ -151,7 +286,7 @@ class HangarLocalizer:
                 res = np.einsum("ij,ij->i", p - q, n)
                 c = p.mean(0)
                 L = max(np.sqrt(((p - c) ** 2).sum(1).mean()), 1.0)
-                J = np.hstack([np.cross(p - c, n)[:, 2:3] / L, n])      # [yaw*L, tx, ty, tz]
+                J = np.hstack([np.cross(p - c, n)[:, 2:3] / L, n])
                 H, g = J.T @ J / len(J), J.T @ res / len(J)
                 w, V = np.linalg.eigh(H)
                 keep = w > min_eig
@@ -164,7 +299,7 @@ class HangarLocalizer:
                 T = dT @ T
                 if np.linalg.norm(x[1:]) < 1e-3 and abs(x[0] / L) < 1e-4:
                     break
-        r = o3d.pipelines.registration.evaluate_registration(src, self.target, schedule[-1][0], T)
+        r = o3d.pipelines.registration.evaluate_registration(src, tgt, schedule[-1][0], T)
         return T, float(r.fitness), float(r.inlier_rmse), dof
 
 
@@ -206,6 +341,17 @@ class ObjectModel:
         self.pcd += new
         self.pcd = self.pcd.voxel_down_sample(self.final_voxel)
         return np.asarray(new.points)
+
+    def snapshot(self, voxel=0.2):
+        """Down-sampled object cloud with normals, usable as a registration target."""
+        n = len(self.pcd.points)
+        if n < 1:
+            return None
+        if getattr(self, "_snap_n", -1) != n:
+            snap = self.pcd.voxel_down_sample(voxel)
+            snap.estimate_normals(o3d.geometry.KDTreeSearchParamKNN(30))
+            self._snap, self._snap_n = snap, n
+        return self._snap
 
     CELL = 0.5
 
@@ -297,6 +443,8 @@ class AutonomousSystem:
         self.loc = HangarLocalizer(hangar_mesh)
         self.obj = ObjectModel()
         self.est = {pid: m.home.copy() for pid, m in models.items()}
+        self.cov = {pid: self._initial_cov() for pid in models}     # pose uncertainty [yaw, x, y, z]
+        self.fixable = {pid: True for pid in models}                # did the last scan pin the pose down?
         self.trail = {pid: [m.home.copy()] for pid, m in models.items()}
         self.inactive: set[str] = set()
         self.scan_log: list[dict] = []
@@ -308,6 +456,42 @@ class AutonomousSystem:
         self.new_obj_hist: list[int] = []
 
     # ------------------------------------------------------------ perception
+    @staticmethod
+    def _initial_cov():
+        return np.diag([np.deg2rad(0.2) ** 2, 0.02 ** 2, 0.02 ** 2, 0.02 ** 2])
+
+    @staticmethod
+    def _displacement(dT, origin):
+        """How far the correction moves the sensor itself (not the raw transform translation,
+        which grows with distance from the world origin whenever there is a small rotation)."""
+        return float(np.linalg.norm(dT[:3, :3] @ origin + dT[:3, 3] - origin))
+
+    def _localize_to_model(self, pid, T, P):
+        """Second-stage fix against the object cloud built so far, for views where the hangar
+        alone leaves the pose weakly constrained. Uses the first stage's posterior as prior."""
+        snap = self.obj.snapshot()
+        if snap is None or len(snap.points) < 5000:
+            return None
+        cand = P[distance(self.hscene, P) > self.p["tau_object_m"]]
+        if len(cand) < 500:
+            return None
+        reg = self.loc.refine(cand, T[:3, 3], self.cov[pid], target=snap)
+        ang = abs(np.arctan2(reg.T[1, 0], reg.T[0, 0]))
+        if reg.fitness >= 0.4 and self._displacement(reg.T, T[:3, 3]) < 1.0 and ang < np.deg2rad(5):
+            return reg
+        return None
+
+    def _process_noise(self, pid, dist, dyaw):
+        o, k = self.models[pid].odo, 2.5                  # inflate sigma: odometry error is not white
+        sp = k * o.get("pos_sigma_frac", 0.01) * dist
+        sy = np.deg2rad(k * (o.get("yaw_sigma_deg_per_m", 0.05) * dist
+                             + o.get("yaw_sigma_frac", 0.01) * abs(np.rad2deg(dyaw))))
+        return np.diag([sy ** 2, sp ** 2, sp ** 2, sp ** 2])
+
+    def _point_sigma(self, cov, rms_range):
+        """1-sigma position error of a mapped point caused by pose uncertainty."""
+        return float(np.sqrt(np.max(np.diag(cov)[1:]) + cov[0, 0] * rms_range ** 2))
+
     def _apply_correction(self, pid, dT):
         e = self.est[pid]
         e[:3] = dT[:3, :3] @ e[:3] + dT[:3, 3]
@@ -322,16 +506,27 @@ class AutonomousSystem:
             P = pts_l @ T[:3, :3].T + T[:3, 3]
             ok = False
             if len(P) >= self.p["min_loc_points"]:
-                dT, fit, rmse, dof = self.loc.refine(P)
-                ang = abs(np.arctan2(dT[1, 0], dT[0, 0]))
-                shift = float(np.linalg.norm(dT[:3, 3]))
-                ok = fit >= self.p["min_loc_fitness"] and shift < 1.5 and ang < np.deg2rad(8)
-                rec.update(loc_fitness=float(fit), loc_rmse=float(rmse), loc_shift_m=shift, loc_dof=dof)
+                reg = self.loc.refine(P, T[:3, 3], self.cov[pid])
+                ang = abs(np.arctan2(reg.T[1, 0], reg.T[0, 0]))
+                shift = self._displacement(reg.T, T[:3, 3])
+                ok = reg.fitness >= self.p["min_loc_fitness"] and shift < 1.5 and ang < np.deg2rad(8)
+                rec.update(loc_fitness=reg.fitness, loc_rmse=reg.rmse, loc_shift_m=shift, loc_dof=reg.dof)
                 if ok:
-                    self._apply_correction(pid, dT)
+                    self._apply_correction(pid, reg.T)
+                    self.cov[pid] = reg.cov
                     T = m.sensor_T(self.est[pid], i)
                     P = pts_l @ T[:3, :3].T + T[:3, 3]
+                    if reg.dof < 4 and self.p.get("model_localization", True):
+                        reg2 = self._localize_to_model(pid, T, P)
+                        if reg2 is not None:
+                            self._apply_correction(pid, reg2.T)
+                            self.cov[pid] = reg2.cov
+                            T = m.sensor_T(self.est[pid], i)
+                            P = pts_l @ T[:3, :3].T + T[:3, 3]
+                            rec["model_loc"] = dict(fitness=reg2.fitness, dof=reg2.dof,
+                                                    shift_m=self._displacement(reg2.T, T[:3, 3]))
             rec["localized"] = bool(ok)
+            self.fixable[pid] = bool(ok and rec.get("loc_dof", 0) >= 4)
             if not ok:                      # never map from an unverified pose
                 self.scan_log.append(rec)
                 continue
@@ -345,6 +540,12 @@ class AutonomousSystem:
                 continue
 
             R, o = T[:3, :3], T[:3, 3]
+            sig_pts = self._point_sigma(self.cov[pid], float(np.sqrt((pts_l ** 2).sum(1).mean())))
+            rec["pose_sigma_pts_m"] = sig_pts
+            if sig_pts > self.p.get("max_map_sigma_m", 0.15):     # too uncertain to add to the map
+                rec["uncertain"] = True
+                self.scan_log.append(rec)
+                continue
             d_h = distance(self.hscene, P)
             objP = P[d_h > self.p["tau_object_m"]]
             objP = self.obj.add(objP, refine=self.p["stitch_refine"])
@@ -366,6 +567,9 @@ class AutonomousSystem:
         e = self.est[pid]
         e += res.odo
         e[3] = wrap(e[3])
+        if res.tilt_reading is not None:
+            e[4] = res.tilt_reading                     # absolute encoder: no accumulated drift
+        self.cov[pid] = self.cov[pid] + self._process_noise(pid, float(np.linalg.norm(res.odo[:3])), res.odo[3])
         if res.ok:
             self.trail[pid].append(e.copy())
 
@@ -403,6 +607,7 @@ class AutonomousSystem:
                 return False
         if world.charge(pid):
             self.est[pid] = m.home.copy()
+            self.cov[pid] = self._initial_cov()
             self.trail[pid] = [m.home.copy()]
             return True
         self.inactive.add(pid)
@@ -472,6 +677,11 @@ class AutonomousSystem:
                 s = np.array([p[0], p[1], p[2], np.arctan2(tgt[1] - p[1], tgt[0] - p[0]), tilt])
                 if not self._state_safe(m, s):
                     continue
+                if not self.fixable[pid]:
+                    pred = self.cov[pid] + self._process_noise(
+                        pid, float(np.linalg.norm(s[:3] - self.est[pid][:3])), wrap(s[3] - self.est[pid][3]))
+                    if self._point_sigma(pred, 15.0) > self.p.get("max_map_sigma_m", 0.15):
+                        continue
                 self.funnel["state_safe"] += 1
                 if not self._path_ok(m, self.est[pid], s):
                     continue

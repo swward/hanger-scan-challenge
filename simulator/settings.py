@@ -17,9 +17,20 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 FINAL_PATH = ROOT / "settings" / "final.yaml"
 
+SYSTEMS_DIR = ROOT / "systems"
+
+
+def list_systems() -> list[str]:
+    """Names (file stems) of the system files in systems/."""
+    return sorted(f.stem for f in SYSTEMS_DIR.glob("*.yaml"))
+
+
 FILTER_NAMES = ["raw", "radius_outlier", "persist", "cluster", "persist+cluster"]
 
 SCHEMA = [
+    dict(key="system", type="enum", options=[], default="example_system",
+         group="Hardware", label="Robot system",
+         help="Which file in systems/ to run. Options are read from that folder; the config is validated on selection."),
     dict(key="final_filter", type="enum", options=FILTER_NAMES, default="cluster",
          group="Output filter", label="Filter applied to the output cloud",
          help="raw = no filtering. cluster is the best coverage/cleanliness tradeoff on the stand-in tests."),
@@ -41,11 +52,21 @@ SCHEMA = [
     dict(key="tau_object_m", type="float", min=0.1, max=2.0, step=0.05, default=0.5,
          group="Pipeline", label="Object label threshold (m)",
          help="Scan points farther than this from the hangar STL are labelled object."),
-    dict(key="stitch_refine", type="bool", default=True,
+    dict(key="stitch_refine", type="bool", default=False,
          group="Pipeline", label="Refine scan-to-model registration",
-         help="ICP of each new scan against the accumulated object cloud before merging."),
+         help="Extra ICP of each scan against the growing object cloud. Off by default: with accurate "
+              "localization it slid scans along smooth surfaces and added ~12% clutter in tests."),
 ]
 _BY_KEY = {s["key"]: s for s in SCHEMA}
+
+
+def _options(s):
+    return list_systems() if s["key"] == "system" else s.get("options")
+
+
+def schema() -> list[dict]:
+    """SCHEMA with dynamic enum options filled in (what the dev page receives)."""
+    return [{**s, "options": _options(s)} if s["type"] == "enum" else dict(s) for s in SCHEMA]
 
 
 def defaults() -> dict:
@@ -64,8 +85,8 @@ def validate(d: dict) -> dict:
             continue
         try:
             if s["type"] == "enum":
-                if v not in s["options"]:
-                    raise ValueError(f"must be one of {s['options']}")
+                if v not in _options(s):
+                    raise ValueError(f"must be one of {_options(s)}")
             elif s["type"] == "bool":
                 if not isinstance(v, bool):
                     raise ValueError("must be true or false")

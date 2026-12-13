@@ -21,26 +21,29 @@ import yaml
 import sensorsim as ss
 from .autonomy import AutonomousSystem
 from . import settings as cfgmod
+from .validate import AUTONOMY_DEFAULTS, ConfigError, check_system
 from .platforms import PlatformModel
 from .world import World
 
 ROOT = Path(__file__).resolve().parent.parent
-MAX_SENSORS = 20                                  # rule 4
+
+
+def resolve_system(arg) -> Path:
+    """Accepts a file path or a bare system name ('my_robot' -> systems/my_robot.yaml)."""
+    p = Path(str(arg))
+    if p.suffix == ".yaml" or p.parent != Path("."):
+        return p
+    return ROOT / "systems" / f"{p.name}.yaml"
 
 
 def load_system(path, config_dir=ROOT / "configs"):
-    cfg = yaml.safe_load(open(path))
+    """Validate and load a system file. Raises ConfigError listing every problem found."""
+    rep, cfg = check_system(resolve_system(path), config_dir)
+    rep.raise_if_errors()
     needed = {s["sensor"] for p in cfg["platforms"] for s in p["sensors"]}
     sensors = {n: ss.SensorConfig.from_yaml(str(Path(config_dir) / f"{n}.yaml")) for n in needed}
-    n_mounted = sum(len(p["sensors"]) for p in cfg["platforms"])
-    if n_mounted > MAX_SENSORS:
-        raise ValueError(f"{n_mounted} perception sensors mounted; rule 4 allows {MAX_SENSORS}")
     models = {p["id"]: PlatformModel(p, sensors) for p in cfg["platforms"]}
-    warnings = [f"{p['id']}: placeholder platform (not a real product)" for p in cfg["platforms"]
-                if p.get("placeholder") or not p.get("datasheet")]
-    warnings += [f"sensor {n}: no datasheet link" for n in needed
-                 if not sensors[n].raw.get("datasheet")]
-    return cfg, models, warnings
+    return cfg, models, rep.warnings
 
 
 def place_object(mesh, units="m", xy=(0.0, 0.0), yaw_deg=0.0):
@@ -75,10 +78,10 @@ def run(hangar_path, object_path, system_path, out_dir, object_units="m",
     t0 = time.time()
     progress = progress or (lambda d: None)
     progress(dict(stage="loading meshes"))
-    cfg, models, warnings = load_system(system_path)
-    params = dict(cfg["autonomy"])
-    params.update(cfgmod.load_final())                      # saved final settings
-    params.update(cfgmod.validate(settings or {}))          # per-run dev overrides
+    chosen = {**cfgmod.load_final(), **cfgmod.validate(settings or {})}   # final settings + dev overrides
+    cfg, models, warnings = load_system(system_path or chosen["system"])  # no explicit path: use the setting
+    params = {**AUTONOMY_DEFAULTS, **cfg.get("autonomy", {})}
+    params.update(chosen)
     params.update(overrides or {})
     if max_views:
         params["max_views"] = max_views
@@ -169,7 +172,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hangar", required=True)
     ap.add_argument("--object", required=True)
-    ap.add_argument("--system", default=str(ROOT / "systems/example_system.yaml"))
+    ap.add_argument("--system", default=None, help="system name or path (default: the saved final setting)")
     ap.add_argument("--out", default="runs/latest")
     ap.add_argument("--object-units", default="m", choices=list(ss.UNIT_TO_M))
     ap.add_argument("--object-xy", type=float, nargs=2, default=[0.0, 0.0])
@@ -177,8 +180,11 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max-views", type=int, default=None)
     a = ap.parse_args()
-    s = run(a.hangar, a.object, a.system, a.out, a.object_units, tuple(a.object_xy),
-            a.object_yaw, a.seed, a.max_views)
+    try:
+        s = run(a.hangar, a.object, a.system, a.out, a.object_units, tuple(a.object_xy),
+                a.object_yaw, a.seed, a.max_views)
+    except ConfigError as e:
+        raise SystemExit(f"Config error: {e}")
     print(json.dumps(_j(s), indent=2))
 
 

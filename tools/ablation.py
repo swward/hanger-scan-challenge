@@ -14,6 +14,7 @@ OUT = ROOT / "runs" / "ablation.json"
 
 CONFIGS = {
     "baseline": {},
+    "no_refine": {"stitch_refine": False},
     # NOTE: an obj_gate_* quality gate was tried and dropped: registration fitness/rmse/shift
     # did not discriminate well-localized from badly-localized scans (see docs/ablation notes).
 }
@@ -32,13 +33,20 @@ def table():
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--table":
+    if len(sys.argv) > 1 and sys.argv[1] == "--table":
         table()
         sys.exit()
-    name = sys.argv[1]
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("name", choices=list(CONFIGS))
+    ap.add_argument("--system", default=None, help="system name or path (default: saved final setting)")
+    ap.add_argument("--hangar", default=str(ROOT / "assets/hangar_standin.stl"))
+    ap.add_argument("--object", default=str(ROOT / "assets/aircraft_standin.stl"))
+    ap.add_argument("--object-units", default="m")
+    a = ap.parse_args()
+    name = a.name
     from simulator.mission import run
-    s = run(str(ROOT / "assets/hangar_standin.stl"), str(ROOT / "assets/aircraft_standin.stl"),
-            str(ROOT / "systems/example_system.yaml"), str(ROOT / "runs" / f"abl_{name}"),
+    s = run(a.hangar, a.object, a.system, str(ROOT / "runs" / f"abl_{name}"), object_units=a.object_units,
             overrides=CONFIGS[name], verbose=False, compare_filters=True)
     log = json.loads((ROOT / "runs" / f"abl_{name}" / "run_log.json").read_text())
     gated = sum(bool(x.get("gated_out")) for x in log["scans"])

@@ -1,6 +1,6 @@
 # FINAL submission settings. Used by the final page and by any run that does not
 # pass overrides. Edit via the dev page ('Save as final') or by hand.
-# last saved: 2026-12-13 03:05:42
+# last saved: 2026-12-13 20:25:11
 final_filter: cluster
 persist_min_scans: 2
 cluster_eps_m: 1.0
@@ -8,4 +8,4 @@ cluster_min_points: 300
 radius_outlier_radius_m: 0.3
 radius_outlier_nb_points: 10
 tau_object_m: 0.5
-stitch_refine: true
+stitch_refine: false
