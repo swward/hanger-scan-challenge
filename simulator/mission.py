@@ -97,7 +97,8 @@ def check_object_size(raw_mesh, placed, hangar, units):
     warn = []
     fits = lambda u: 0.1 <= raw * ss.UNIT_TO_M[u] <= 0.95 * float(min(clear[0], clear[1]))
     hint = [u for u in ss.UNIT_TO_M if fits(u)]
-    hint_txt = (f" Did you mean units = {" or ".join(hint)}?" if hint else "")
+    joined = " or ".join(hint)
+    hint_txt = (f" Did you mean units = {joined}?" if hint else "")
     if ext[0] > clear[0] or ext[1] > clear[1] or ext[2] > clear[2]:
         raise ObjectError(
             f"Object is {ext[0]:.1f} x {ext[1]:.1f} x {ext[2]:.1f} m with units '{units}', which does not "

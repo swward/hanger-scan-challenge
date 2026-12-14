@@ -59,13 +59,13 @@ platforms:
     tilt_sigma_deg: 0.05
   battery: null
   sensors:
-  - sensor: example_lidar_long
+  - sensor: hesai_ot128
     mount:
       xyz:
       - 0
       - 0
       - -0.4
-    power_w: 15
+    power_w: 29
     scan_time_s: 2.0
     sphere_r: 0.25
 - id: rover
