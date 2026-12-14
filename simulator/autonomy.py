@@ -11,6 +11,7 @@ only moves through space the sensors have actually observed to be free.
 from __future__ import annotations
 
 import hashlib
+import heapq
 from pathlib import Path
 from typing import NamedTuple
 
@@ -466,6 +467,7 @@ class AutonomousSystem:
         self.new_obj_hist: list[int] = []
         self.new_pts_hist: list[int] = []
         self.tried = np.zeros(self.grid.shape, np.int16)      # times a view aimed at this voxel for densification
+        self.unreachable: list[np.ndarray] = []              # goals a route could not be found for
 
     # ------------------------------------------------------------ perception
     @staticmethod
@@ -521,7 +523,15 @@ class AutonomousSystem:
                 reg = self.loc.refine(P, T[:3, 3], self.cov[pid])
                 ang = abs(np.arctan2(reg.T[1, 0], reg.T[0, 0]))
                 shift = self._displacement(reg.T, T[:3, 3])
-                ok = reg.fitness >= self.p["min_loc_fitness"] and shift < 1.5 and ang < np.deg2rad(8)
+                # Accept a correction up to a few sigma of the dead-reckoning uncertainty built up since
+                # the last fix (a fixed 1.5 m limit rejects good fixes after a long drive).
+                c = self.cov[pid]
+                k = self.p.get("shift_gate_sigma", 4.0)
+                shift_lim = float(np.clip(k * np.sqrt(np.max(np.diag(c)[1:])), 1.5, self.p.get("max_shift_m", 4.0)))
+                ang_lim = float(np.clip(k * np.sqrt(c[0, 0]), np.deg2rad(8), np.deg2rad(20)))
+                ok = reg.fitness >= self.p["min_loc_fitness"] and shift < shift_lim and ang < ang_lim
+                if ok and (shift >= 1.5 or ang >= np.deg2rad(8)):     # a big jump needs a clearly good match
+                    ok = reg.fitness >= self.p.get("big_shift_fitness", 0.85) and reg.dof >= 4
                 rec.update(loc_fitness=reg.fitness, loc_rmse=reg.rmse, loc_shift_m=shift, loc_dof=reg.dof)
                 if ok:
                     self._apply_correction(pid, reg.T)
@@ -586,6 +596,119 @@ class AutonomousSystem:
         self.cov[pid] = self.cov[pid] + self._process_noise(pid, float(np.linalg.norm(res.odo[:3])), res.odo[3])
         if res.ok:
             self.trail[pid].append(e.copy())
+
+
+    # ------------------------------------------------------------ routing
+    def _trav_mask(self, m):
+        g = self.grid
+        return (g.s == FREE) & (g.clear >= m.body["radius_m"] + self.p["safety_margin_m"])
+
+    def _reach(self, m, s0):
+        """Connected component of traversable space the platform is in: (label grid, own label).
+        Ground robots use the slice at their driving height, others the full volume."""
+        g = self.grid
+        T = self._trav_mask(m)
+        planar = m.kind == "rover"
+        if planar:
+            k = int(g.to_idx(np.array([0.0, 0.0, m.home[2]]))[2])
+            lab, _ = ndi.label(T[:, :, k], structure=np.ones((3, 3)))
+        else:
+            lab, _ = ndi.label(T, structure=np.ones((3, 3, 3)))
+        i0 = g.to_idx(s0[:3])
+        i0 = i0[:2] if planar else i0
+        win = lab[tuple(slice(max(a - 2, 0), a + 3) for a in i0)]
+        vals = win[win > 0]
+        own = int(np.bincount(vals).argmax()) if len(vals) else 0
+        return lab, own, planar
+
+    def _reachable(self, reach, s1):
+        lab, own, planar = reach
+        if own == 0:
+            return False
+        ii = self.grid.to_idx(s1[:3])
+        ii = ii[:2] if planar else ii
+        if not self.grid.valid(self.grid.to_idx(s1[:3])[None])[0]:
+            return False
+        return int(lab[tuple(ii)]) == own
+
+    def _astar(self, lab, own, start, goal, planar):
+        nd = 2 if planar else 3
+        offs = [o for o in np.ndindex(*(3,) * nd) if any(x != 1 for x in o)]
+        offs = [tuple(x - 1 for x in o) for o in offs]
+        step_cost = {o: float(np.linalg.norm(o)) for o in offs}
+        start, goal = tuple(start), tuple(goal)
+        shape = lab.shape
+        def h(a):
+            return float(np.linalg.norm(np.subtract(a, goal)))
+        openq = [(h(start), 0.0, start)]
+        best, prev = {start: 0.0}, {}
+        expanded = 0
+        while openq and expanded < 400_000:
+            _, gc, cur = heapq.heappop(openq)
+            if cur == goal:
+                path = [cur]
+                while cur in prev:
+                    cur = prev[cur]
+                    path.append(cur)
+                return path[::-1]
+            if gc > best.get(cur, 1e18):
+                continue
+            expanded += 1
+            for o in offs:
+                nb = tuple(c + d for c, d in zip(cur, o))
+                if any(c < 0 or c >= n for c, n in zip(nb, shape)) or lab[nb] != own:
+                    continue
+                ng = gc + step_cost[o]
+                if ng < best.get(nb, 1e18):
+                    best[nb] = ng
+                    prev[nb] = cur
+                    heapq.heappush(openq, (ng + h(nb), ng, nb))
+        return None
+
+    def _route(self, pid, goal):
+        """Waypoint states from the current estimate to `goal` through space known to be free,
+        or None. Straight segments are re-checked with the full collision proxy."""
+        m, g = self.models[pid], self.grid
+        s0 = self.est[pid]
+        lab, own, planar = self._reach(m, s0)
+        if own == 0 or not self._reachable((lab, own, planar), goal):
+            return None
+        def cell(p):
+            ii = g.to_idx(p)
+            return ii[:2] if planar else ii
+        # start at the nearest cell of our own component
+        i0 = cell(s0[:3])
+        if lab[tuple(i0)] != own:
+            r = 2
+            win = np.argwhere(lab[tuple(slice(max(a - r, 0), a + r + 1) for a in i0)] == own)
+            if not len(win):
+                return None
+            lo = np.maximum(i0 - r, 0)
+            i0 = lo + win[np.argmin(np.linalg.norm(lo + win - i0, axis=1))]
+        cells = self._astar(lab, own, i0, cell(goal[:3]), planar)
+        if cells is None:
+            return None
+        pts = []
+        for c in cells:
+            c = np.asarray(c)
+            xyz = g.lo[:2] + (c[:2] + 0.5) * g.res if planar else g.lo + (c + 0.5) * g.res
+            pts.append(np.array([xyz[0], xyz[1], s0[2] if planar else xyz[2]]))
+        pts[0], pts[-1] = s0[:3].copy(), goal[:3].copy()
+        def state(p, last):
+            st = (goal if last else s0).copy()
+            st[:3] = p
+            return st
+        out, i, last = [], 0, len(pts) - 1
+        while i < last:
+            j = min(last, i + 60)
+            while j > i + 1 and not self._path_ok(m, state(pts[i], False), state(pts[j], j == last)):
+                j -= 1
+            if j == i + 1 and not self._path_ok(m, state(pts[i], False), state(pts[j], j == last)):
+                if not (g.get(pts[j][None])[0] == FREE):     # even the grid step is blocked
+                    return None
+            out.append(state(pts[j], j == last))
+            i = j
+        return out
 
     def _path_ok(self, m, s0, s1):
         g, margin = self.grid, self.p["safety_margin_m"]
@@ -715,6 +838,7 @@ class AutonomousSystem:
                 continue
             fn = self.funnel[pid] = dict(sampled=0, free_and_clear=0, state_safe=0, path_ok=0,
                                          in_fov=0, visible=0)
+            reach = self._reach(m, self.est[pid]) if P_.get("route_planner", False) else None
             ang = [self._ang_res(sn["cfg"]) for sn in m.sensors]
             R = max(s["cfg"].max_m for s in m.sensors)
             K = P_["n_samples"]
@@ -747,8 +871,12 @@ class AutonomousSystem:
                         fn["rejected_uncertain_pose"] = fn.get("rejected_uncertain_pose", 0) + 1
                         continue
                 fn["state_safe"] += 1
-                if not self._path_ok(m, self.est[pid], s):
-                    continue
+                straight = self._path_ok(m, self.est[pid], s)
+                if not straight:
+                    if reach is None or not self._reachable(reach, s):
+                        continue
+                    if any(np.linalg.norm(s[:3] - u) < 1.5 for u in self.unreachable):
+                        continue
                 fn["path_ok"] += 1
                 seen = np.zeros(len(Tc), bool)
                 qual = np.zeros(len(Tc))                      # point-density factor of the best sensor, 0..1
@@ -769,7 +897,7 @@ class AutonomousSystem:
                     continue
                 fn["visible"] += 1
                 gain = float((val[vis] * (qual[vis] if dens_on else 1.0)).sum())
-                cost = m.travel_time(self.est[pid], s) + sum(x["scan_time_s"] for x in m.sensors)
+                cost = m.travel_time(self.est[pid], s) * (1.0 if straight else 1.5) + sum(x["scan_time_s"] for x in m.sensors)
                 score = gain / cost
                 if best is None or score > best["score"]:
                     dv = vis[vis >= len(Fc)] - len(Fc)
@@ -786,15 +914,22 @@ class AutonomousSystem:
             self._return_home_and_charge(world, pid)
             if pid in self.inactive:
                 return
-            if not self._path_ok(self.models[pid], self.est[pid], goal):
+        route = None
+        if not self._path_ok(self.models[pid], self.est[pid], goal):
+            route = self._route(pid, goal) if self.p.get("route_planner", False) else None
+            if route is None:
+                self.unreachable.append(goal[:3].copy())
                 return                                  # re-plan next iteration
-        start = self.est[pid].copy()
-        res = world.move(pid, goal)
-        self.apply_odometry(pid, res)
-        if res.collision:                               # contact sensor: remember the obstacle
-            d = goal[:3] - start[:3]
-            d /= (np.linalg.norm(d) + 1e-9)
-            self.grid.mark_obj((self.est[pid][:3] + d * (self.models[pid].body["radius_m"] + 0.3))[None])
+        for wp in (route or [goal]):
+            start = self.est[pid].copy()
+            res = world.move(pid, wp)
+            self.apply_odometry(pid, res)
+            if res.collision:                           # contact sensor: remember the obstacle
+                d = wp[:3] - start[:3]
+                d /= (np.linalg.norm(d) + 1e-9)
+                self.grid.mark_obj((self.est[pid][:3] + d * (self.models[pid].body["radius_m"] + 0.3))[None])
+            if not res.ok:
+                break
         self._step_new = 0
         n0 = len(self.obj.pcd.points)
         self.scan_here(world, pid)

@@ -48,6 +48,10 @@ AUTONOMY_KEYS = {
     "target_spacing_m": (0.12, 0.02, 1.0, False),   # desired point spacing on the object surface
     "densify_weight": (1.0, 0.0, 10.0, False),
     "near_sample_frac": (0.7, 0.0, 1.0, False),     # share of candidate views sampled within dense-scan range
+    "shift_gate_sigma": (4.0, 1.0, 10.0, False),    # accept a pose fix up to this many sigma of accumulated drift
+    "big_shift_fitness": (0.85, 0.3, 1.0, False),   # fitness needed to accept a correction beyond 1.5 m / 8 deg
+    "max_shift_m": (4.0, 1.5, 20.0, False),         # hard cap on the size of an accepted pose correction
+    "route_planner": (False, None, None, False),     # plan routes around obstacles (False = straight lines only)
     "max_views": (150, 1, 5_000, True),
     "time_limit_s": (28800, 60, 1_000_000, True),
 }

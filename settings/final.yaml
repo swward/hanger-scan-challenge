@@ -9,3 +9,4 @@ radius_outlier_radius_m: 0.3
 radius_outlier_nb_points: 10
 tau_object_m: 0.5
 stitch_refine: false
+system: husky_ot128

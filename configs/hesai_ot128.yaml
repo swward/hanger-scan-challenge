@@ -1,0 +1,24 @@
+# Hesai OT128, 360 x 40 deg, 128 channels, modelled in its 20 Hz mode (0.2 deg azimuth, 1800 columns); the 10 Hz mode is 0.1 deg. Elevation step is the 40/128 average; the real spacing is finer (0.125 deg) in the centre. Range is the 10%-reflectivity figure. Sigma assumes the +/-3 cm accuracy is roughly 3 sigma (reseller figure, unconfirmed).
+name: hesai_ot128
+type: scanning
+range:
+  min_m: 0.3
+  max_m: 200.0
+scanning:
+  azimuth_fov_deg: 360.0
+  azimuth_res_deg: 0.2
+  elevation_min_deg: -25.0
+  elevation_max_deg: 15.0
+  elevation_res_deg: 0.3125
+depth_camera:
+  width_px: 640
+  height_px: 480
+  hfov_deg: 87.0
+  vfov_deg: 58.0
+noise:
+  range_sigma_m: 0.01
+  range_sigma_per_m: 0.0003
+  dropout_prob: 0.01
+  max_incidence_deg: 80.0
+  seed: 0
+datasheet: https://hesaitech.com/product/ot128

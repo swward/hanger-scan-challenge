@@ -1,0 +1,24 @@
+# Ouster OS1-128 Rev 7 at 1024 columns x 128 channels. Range is the 10%-reflectivity figure (90 m); surfaces are matte per the rules. Sigma is my reading of the quoted +/-0.5 to 3 cm range accuracy; check against the datasheet table.
+name: ouster_os1_128
+type: scanning
+range:
+  min_m: 0.5
+  max_m: 90.0
+scanning:
+  azimuth_fov_deg: 360.0
+  azimuth_res_deg: 0.3516
+  elevation_min_deg: -22.5
+  elevation_max_deg: 22.5
+  elevation_res_deg: 0.3516
+depth_camera:
+  width_px: 640
+  height_px: 480
+  hfov_deg: 87.0
+  vfov_deg: 58.0
+noise:
+  range_sigma_m: 0.005
+  range_sigma_per_m: 0.0003
+  dropout_prob: 0.01
+  max_incidence_deg: 80.0
+  seed: 0
+datasheet: https://cdn.shopify.com/s/files/1/0400/1752/6943/files/datasheet-rev7-v3p0-os1.pdf
